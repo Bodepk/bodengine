@@ -4,6 +4,7 @@
 - Fecha: 2026-11-26
 - Supersede parcialmente: el punto «vista 3D» declarado fuera de alcance en ADR-020
 - Nota: ADR-025 deja la presentación GPU de mallas para una decisión posterior. Esta ADR no la implementa.
+- Nota: ADR-061 persiste el panel activo 2D/3D y la cámara orbital en `settings.txt`; el apartado que los declaraba transitorios queda superado solo en esa preferencia.
 
 ## Contexto
 

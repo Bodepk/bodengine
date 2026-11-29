@@ -14,7 +14,7 @@ ADR-031 define `settings.txt` como texto plano `clave=valor`, con decodificació
 - `EditorSettings` incorpora dos campos con valores por defecto estables: `shading_mode` (`wireframe`, `solid`, `lit`) y `asset_view` (`list`, `grid`). Las claves nuevas son `shading_mode` y `asset_view`; se escriben siempre y se leen cuando existen.
 - Cualquier valor desconocido, vacío o con distinto caso se normaliza al valor por defecto sin afectar a los demás campos, siguiendo la regla ya aplicada a `transform_space`. Se aceptan variantes en mayúsculas por `eq_ignore_ascii_case`.
 - `EditorApp::new` toma ambos valores de `settings::load()` y `save_settings()` los vuelve a escribir. Cambiar el sombreado en el viewport 3D o la vista del content browser no dispara una escritura inmediata: se guarda con el resto de preferencias, igual que el zoom o el espacio del gizmo.
-- No se persiste el panel activo 2D/3D (ADR-032), el estado de la timeline (ADR-042) ni filtros de búsqueda: siguen siendo estado transitorio de la sesión.
+- No se persistía el panel activo 2D/3D (ADR-032), si la timeline estaba abierta (ADR-042) ni los filtros de búsqueda. ADR-061 supera solo los dos primeros puntos: guarda el panel y si la ventana está abierta; los filtros y el reloj de la timeline siguen siendo transitorios.
 - No hay cambios en el esquema v2, en la API pública del motor ni dependencias nuevas. Los tests son headless.
 
 ## Consecuencias

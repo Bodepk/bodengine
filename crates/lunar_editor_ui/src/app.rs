@@ -90,13 +90,14 @@ pub(crate) struct EditorApp {
     pub(crate) console_history: Vec<String>,
     pub(crate) console_history_index: Option<usize>,
     pub(crate) console_draft: String,
+    /// Ventana flotante del historial de estado; solo se persiste si está abierta (E54).
     pub(crate) show_log: bool,
-    /// Ventana de historial de comandos (E45); no se persiste.
+    /// Ventana de historial de comandos (E45); solo se persiste si está abierta (E54).
     pub(crate) show_history: bool,
-    /// Informe de validación y su ventana (E46); no se persiste.
+    /// Informe de validación y su ventana (E46); solo se persiste si está abierta (E54).
     pub(crate) show_validation: bool,
     pub(crate) validation_issues: Vec<crate::validation::Issue>,
-    /// Ventana de timeline y su reloj de vista previa (E42); no se persiste.
+    /// Ventana de timeline y su reloj de vista previa; solo se persiste si está abierta (E54).
     pub(crate) show_timeline: bool,
     pub(crate) timeline_state: crate::timeline::TimelineState,
     start_time: Instant,
@@ -138,12 +139,20 @@ pub(crate) struct EditorApp {
     environment_undo: Vec<Environment>,
     environment_redo: Vec<Environment>,
     environment_stamp: u64,
-    /// Ventana de entorno; no se persiste.
+    /// Ventana de entorno; solo se persiste si está abierta (E54).
     pub(crate) show_environment: bool,
+    /// Panel central y cámara orbital, restaurados al iniciar (E54, ADR-061).
     pub(crate) view_mode: ViewMode,
-    /// Relleno de la vista 3D (ADR-037); no se persiste, como la cámara.
+    /// Relleno de la vista 3D (ADR-037/044).
     pub(crate) shading_mode: crate::view3d::ShadingMode,
     pub(crate) camera3d: Camera3D,
+    /// Tamaños de panel reflejados en `settings.txt` (E54, ADR-061).
+    pub(crate) hierarchy_width: f32,
+    pub(crate) assets_width: f32,
+    pub(crate) inspector_width: f32,
+    pub(crate) console_height: f32,
+    /// Última combinación escrita en `settings.txt` (E54, ADR-061).
+    persisted_windows: [bool; 5],
     pub(crate) view3d_drag: Drag3D,
     pub(crate) view_center: [f32; 2],
     pub(crate) zoom: f32,
@@ -227,11 +236,11 @@ impl EditorApp {
             console_history: Vec::new(),
             console_history_index: None,
             console_draft: String::new(),
-            show_log: false,
-            show_history: false,
-            show_validation: false,
+            show_log: settings.show_log,
+            show_history: settings.show_history,
+            show_validation: settings.show_validation,
             validation_issues: Vec::new(),
-            show_timeline: false,
+            show_timeline: settings.show_timeline,
             timeline_state: crate::timeline::TimelineState::default(),
             start_time,
             assets,
@@ -265,10 +274,21 @@ impl EditorApp {
             environment_undo: Vec::new(),
             environment_redo: Vec::new(),
             environment_stamp: 0,
-            show_environment: false,
-            view_mode: ViewMode::default(),
+            show_environment: settings.show_environment,
+            view_mode: settings.view_mode,
             shading_mode: settings.shading_mode,
-            camera3d: Camera3D::default(),
+            camera3d: settings.camera,
+            hierarchy_width: settings.hierarchy_width,
+            assets_width: settings.assets_width,
+            inspector_width: settings.inspector_width,
+            console_height: settings.console_height,
+            persisted_windows: [
+                settings.show_log,
+                settings.show_history,
+                settings.show_validation,
+                settings.show_timeline,
+                settings.show_environment,
+            ],
             view3d_drag: Drag3D::default(),
             view_center: settings.center,
             zoom: settings.zoom,
@@ -818,7 +838,57 @@ impl EditorApp {
             transform_space: self.transform_space,
             shading_mode: self.shading_mode,
             asset_view: self.asset_view,
+            hierarchy_width: self.hierarchy_width,
+            assets_width: self.assets_width,
+            inspector_width: self.inspector_width,
+            console_height: self.console_height,
+            view_mode: self.view_mode,
+            camera: self.camera3d,
+            show_log: self.show_log,
+            show_history: self.show_history,
+            show_validation: self.show_validation,
+            show_timeline: self.show_timeline,
+            show_environment: self.show_environment,
         }
+    }
+
+    /// Refleja los tamaños leídos de los paneles de `egui`, acotándolos con
+    /// `layout.rs`. Devuelve si alguno cambió para guardar las preferencias.
+    pub(crate) fn sync_panel_sizes(
+        &mut self,
+        hierarchy: f32,
+        assets: f32,
+        inspector: f32,
+        console: f32,
+    ) -> bool {
+        let hierarchy = layout::hierarchy_width(hierarchy);
+        let assets = layout::assets_width(assets);
+        let inspector = layout::inspector_width(inspector);
+        let console = layout::console_height(console);
+        let changed = self.hierarchy_width != hierarchy
+            || self.assets_width != assets
+            || self.inspector_width != inspector
+            || self.console_height != console;
+        self.hierarchy_width = hierarchy;
+        self.assets_width = assets;
+        self.inspector_width = inspector;
+        self.console_height = console;
+        changed
+    }
+
+    /// Compara las ventanas auxiliares con la última combinación persistida.
+    /// Detecta tanto cierres dentro de `egui` como aperturas desde botones.
+    fn sync_window_flags(&mut self) -> bool {
+        let current = [
+            self.show_log,
+            self.show_history,
+            self.show_validation,
+            self.show_timeline,
+            self.show_environment,
+        ];
+        let changed = current != self.persisted_windows;
+        self.persisted_windows = current;
+        changed
     }
 
     /// Persiste las preferencias de la GUI (ADR-031). Un fallo de escritura no
@@ -1911,18 +1981,21 @@ impl EditorApp {
             .size_range(layout::TOOLBAR_HEIGHT..=layout::TOOLBAR_HEIGHT)
             .resizable(false)
             .show(ui, |ui| hierarchy::toolbar_ui(self, ui));
-        egui::Panel::left("hierarchy")
+        let hierarchy_panel = egui::Panel::left("hierarchy")
             .size_range(layout::HIERARCHY_RANGE.0..=layout::HIERARCHY_RANGE.1)
-            .default_size(layout::hierarchy_width(layout::HIERARCHY_WIDTH))
+            .default_size(self.hierarchy_width)
             .show(ui, |ui| hierarchy::hierarchy_ui(self, ui));
-        egui::Panel::left("assets")
+        let hierarchy_width = hierarchy_panel.response.rect.width();
+        let assets_panel = egui::Panel::left("assets")
             .size_range(layout::ASSETS_RANGE.0..=layout::ASSETS_RANGE.1)
-            .default_size(layout::assets_width(layout::ASSETS_WIDTH))
+            .default_size(self.assets_width)
             .show(ui, |ui| assets_ui(self, ui));
-        egui::Panel::right("inspector")
+        let assets_width = assets_panel.response.rect.width();
+        let inspector_panel = egui::Panel::right("inspector")
             .size_range(layout::INSPECTOR_RANGE.0..=layout::INSPECTOR_RANGE.1)
-            .default_size(layout::inspector_width(layout::INSPECTOR_WIDTH))
+            .default_size(self.inspector_width)
             .show(ui, |ui| inspector::inspector_ui(self, ui));
+        let inspector_width = inspector_panel.response.rect.width();
         // El primero de los paneles inferiores queda pegado al borde de la
         // ventana; la consola se apila encima de la barra de estado.
         egui::Panel::bottom("status")
@@ -1939,10 +2012,17 @@ impl EditorApp {
                     );
                 }
             });
-        egui::Panel::bottom("console")
+        let console_panel = egui::Panel::bottom("console")
             .size_range(layout::CONSOLE_RANGE.0..=layout::CONSOLE_RANGE.1)
-            .default_size(layout::console_height(layout::CONSOLE_HEIGHT))
+            .default_size(self.console_height)
             .show(ui, |ui| crate::status::console_ui(self, ui));
+        let console_height = console_panel.response.rect.height();
+        let sizes_changed = self.sync_panel_sizes(
+            hierarchy_width,
+            assets_width,
+            inspector_width,
+            console_height,
+        );
         egui::CentralPanel::default().show(ui, |ui| match self.view_mode {
             ViewMode::TwoD => canvas_ui(self, ui),
             ViewMode::ThreeD => crate::view3d::view3d_ui(self, ui),
@@ -1976,6 +2056,9 @@ impl EditorApp {
                 .open(&mut environment_open)
                 .show(&ctx, |ui| crate::environment::environment_ui(self, ui));
             self.show_environment = environment_open;
+        }
+        if sizes_changed || self.sync_window_flags() {
+            self.save_settings();
         }
     }
 }
@@ -3203,5 +3286,74 @@ mod tests {
             crate::import_options::stamp(&diagnostics)
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn editor_settings_expose_layout_and_view_state() {
+        let ctx = Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.view_mode = ViewMode::TwoD;
+        app.camera3d = Camera3D {
+            yaw: 1.0,
+            pitch: -0.5,
+            distance: 24.0,
+            target: [2.0, 3.0, 4.0],
+        };
+        app.hierarchy_width = 250.0;
+        app.assets_width = 210.0;
+        app.inspector_width = 350.0;
+        app.console_height = 200.0;
+        app.show_log = true;
+        app.show_history = false;
+        app.show_validation = false;
+        app.show_timeline = true;
+        app.show_environment = false;
+
+        let settings = app.editor_settings();
+        assert_eq!(settings.view_mode, ViewMode::TwoD);
+        assert_eq!(settings.camera, app.camera3d);
+        assert_eq!(settings.hierarchy_width, 250.0);
+        assert_eq!(settings.assets_width, 210.0);
+        assert_eq!(settings.inspector_width, 350.0);
+        assert_eq!(settings.console_height, 200.0);
+        assert!(settings.show_log && settings.show_timeline);
+        assert!(!settings.show_history && !settings.show_validation);
+    }
+
+    #[test]
+    fn panel_sizes_are_clamped_and_signal_only_real_changes() {
+        let ctx = Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.hierarchy_width = layout::HIERARCHY_WIDTH;
+        app.assets_width = layout::ASSETS_WIDTH;
+        app.inspector_width = layout::INSPECTOR_WIDTH;
+        app.console_height = layout::CONSOLE_HEIGHT;
+        assert!(app.sync_panel_sizes(10.0, 1000.0, 10.0, 1000.0));
+        assert_eq!(app.hierarchy_width, layout::HIERARCHY_RANGE.0);
+        assert_eq!(app.assets_width, layout::ASSETS_RANGE.1);
+        assert_eq!(app.inspector_width, layout::INSPECTOR_RANGE.0);
+        assert_eq!(app.console_height, layout::CONSOLE_RANGE.1);
+        assert!(!app.sync_panel_sizes(10.0, 1000.0, 10.0, 1000.0));
+    }
+
+    #[test]
+    fn opening_a_window_before_draw_is_persisted() {
+        let ctx = Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.persisted_windows = [false; 5];
+        app.show_log = false;
+        app.show_history = false;
+        app.show_validation = false;
+        app.show_timeline = true;
+        app.show_environment = false;
+
+        assert!(app.sync_window_flags());
+        assert_eq!(app.persisted_windows, [false, false, false, true, false]);
+        assert!(app.editor_settings().show_timeline);
+        assert!(!app.sync_window_flags());
+
+        app.show_timeline = false;
+        assert!(app.sync_window_flags());
+        assert!(!app.editor_settings().show_timeline);
     }
 }

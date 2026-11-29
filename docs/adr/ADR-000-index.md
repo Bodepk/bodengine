@@ -77,6 +77,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [058](ADR-058-cierre-informe-tecnico.md) | Ciclo de vida de sprites, límites GPU y cierre del informe técnico | Aceptada |
 | [059](ADR-059-fase-4-alcance.md) | Fase 4 del editor: alcance y límites | Aceptada |
 | [060](ADR-060-timeline-editable.md) | Timeline de animación editable | Aceptada |
+| [061](ADR-061-persistencia-layout-vistas.md) | Persistencia del layout y del estado de vista | Aceptada |
 
 ## Consecuencias
 

@@ -13,7 +13,7 @@
 - `EditorCommand::label()` devuelve una etiqueta estática en español por variante, sin datos del comando. `EditorDocument` mantiene `undo_labels` y `redo_labels` en paralelo a las instantáneas: `apply` registra la etiqueta del comando, `undo` la mueve a la pila de rehacer y `redo` la devuelve. La longitud de cada pila de etiquetas es siempre igual a la de instantáneas.
 - Se añaden los accesores de solo lectura `undo_labels()`, `redo_labels()` y `redo_len()`, y los métodos `undo_to(remaining)` / `redo_to(remaining)`, que deshacen o rehacen hasta dejar la pila correspondiente en esa longitud. No cambian la semántica de `apply`, `undo` ni `redo`.
 - El módulo `history.rs` dibuja una ventana flotante «Historial» con la pila de deshacer (más reciente primero) y la de rehacer. Cada fila muestra su etiqueta; hacer clic salta a ese punto con `EditorApp::undo_to`/`redo_to`. Los botones «Deshacer» y «Rehacer» siguen disponibles en la barra de herramientas y ahora se abre el historial desde un botón propio.
-- El historial no se persiste: es estado de la sesión, igual que la selección. Abrir o crear una escena sigue descartándolo. Las etiquetas no viajan a la bridge C++ ni entran en el JSON de escena.
+- El historial no se persiste: es estado de la sesión, igual que la selección. Abrir o crear una escena sigue descartándolo. Las etiquetas no viajan a la bridge C++ ni entran en el JSON de escena. ADR-061 guarda únicamente si la ventana estaba abierta, nunca sus entradas.
 - No hay dependencias nuevas ni cambios en el esquema v2. Los tests son headless.
 
 ## Consecuencias

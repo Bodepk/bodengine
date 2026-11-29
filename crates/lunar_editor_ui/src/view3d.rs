@@ -949,19 +949,24 @@ fn finish_drag(app: &mut EditorApp, ui: &Ui) {
 }
 
 fn handle_camera(app: &mut EditorApp, ui: &mut Ui, rect: Rect, response: &egui::Response) {
+    let before = app.camera3d;
+    let mut scrolled = false;
     if let Some(pointer) = response.hover_pos().filter(|point| rect.contains(*point)) {
         let scroll = ui.input(|input| input.smooth_scroll_delta.y);
         if scroll != 0.0 && rect.contains(pointer) {
             app.camera3d.distance =
                 (app.camera3d.distance * (1.0 - scroll * 0.001)).clamp(MIN_DISTANCE, MAX_DISTANCE);
+            scrolled = true;
         }
     }
-    if response.dragged_by(PointerButton::Secondary) {
+    let secondary = response.dragged_by(PointerButton::Secondary);
+    if secondary {
         let delta = response.drag_delta();
         app.camera3d.yaw -= delta.x * 0.01;
         app.camera3d.pitch += delta.y * 0.01;
     }
-    if response.dragged_by(PointerButton::Middle) {
+    let middle = response.dragged_by(PointerButton::Middle);
+    if middle {
         let delta = response.drag_delta();
         let (right, up, _) = basis(app.camera3d);
         let step = app.camera3d.distance * 0.002;
@@ -969,6 +974,9 @@ fn handle_camera(app: &mut EditorApp, ui: &mut Ui, rect: Rect, response: &egui::
         app.camera3d.target = add(app.camera3d.target, shift);
     }
     app.camera3d = clamp_camera(app.camera3d);
+    if app.camera3d != before && (scrolled || response.drag_stopped() || !(secondary || middle)) {
+        app.save_settings();
+    }
 }
 
 /// Dibuja el panel central cuando el modo 3D está activo.
@@ -1045,6 +1053,7 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
         });
         if ui.button("Restablecer cámara").clicked() {
             app.camera3d = Camera3D::default();
+            app.save_settings();
         }
     });
 

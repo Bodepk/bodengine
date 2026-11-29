@@ -7,8 +7,9 @@ use std::path::PathBuf;
 
 use crate::assets::AssetView;
 use crate::config::config_dir;
+use crate::layout;
 use crate::tools::TransformSpace;
-use crate::view3d::ShadingMode;
+use crate::view3d::{Camera3D, ShadingMode, ViewMode, clamp_camera};
 
 pub(crate) const DEFAULT_ASSETS_ROOT: &str = "examples/sprite_platformer/assets";
 pub(crate) const MIN_ZOOM: f32 = 8.0;
@@ -31,6 +32,21 @@ pub(crate) struct EditorSettings {
     pub(crate) shading_mode: ShadingMode,
     /// Vista del content browser (E44, ADR-038/044).
     pub(crate) asset_view: AssetView,
+    /// Anchos de los paneles laterales y alto de la consola (E54, ADR-061).
+    pub(crate) hierarchy_width: f32,
+    pub(crate) assets_width: f32,
+    pub(crate) inspector_width: f32,
+    pub(crate) console_height: f32,
+    /// Panel central activo (E54, ADR-061).
+    pub(crate) view_mode: ViewMode,
+    /// Cámara orbital de la vista 3D (E54, ADR-061).
+    pub(crate) camera: Camera3D,
+    /// Ventanas auxiliares abiertas al cerrar (E54, ADR-061).
+    pub(crate) show_log: bool,
+    pub(crate) show_history: bool,
+    pub(crate) show_validation: bool,
+    pub(crate) show_timeline: bool,
+    pub(crate) show_environment: bool,
 }
 
 impl Default for EditorSettings {
@@ -46,6 +62,17 @@ impl Default for EditorSettings {
             transform_space: TransformSpace::default(),
             shading_mode: ShadingMode::default(),
             asset_view: AssetView::default(),
+            hierarchy_width: layout::HIERARCHY_WIDTH,
+            assets_width: layout::ASSETS_WIDTH,
+            inspector_width: layout::INSPECTOR_WIDTH,
+            console_height: layout::CONSOLE_HEIGHT,
+            view_mode: ViewMode::default(),
+            camera: Camera3D::default(),
+            show_log: false,
+            show_history: false,
+            show_validation: false,
+            show_timeline: false,
+            show_environment: false,
         }
     }
 }
@@ -67,15 +94,44 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         AssetView::List => "list",
         AssetView::Grid => "grid",
     };
+    let view_mode = match settings.view_mode {
+        ViewMode::TwoD => "2d",
+        ViewMode::ThreeD => "3d",
+    };
     format!(
-        "assets_root={root}\ncenter_x={}\ncenter_y={}\nzoom={}\nshow_grid={}\nshow_grid3d={}\nshow_colliders={}\nsnap={}\ntransform_space={space}\nshading_mode={shading}\nasset_view={view}\n",
-        settings.center[0],
-        settings.center[1],
-        settings.zoom,
-        settings.show_grid,
-        settings.show_grid3d,
-        settings.show_colliders,
-        settings.snap
+        "assets_root={root}\ncenter_x={center_x}\ncenter_y={center_y}\nzoom={zoom}\n\
+         show_grid={show_grid}\nshow_grid3d={show_grid3d}\nshow_colliders={show_colliders}\n\
+         snap={snap}\ntransform_space={space}\nshading_mode={shading}\nasset_view={view}\n\
+         hierarchy_width={hierarchy_width}\nassets_width={assets_width}\n\
+         inspector_width={inspector_width}\nconsole_height={console_height}\n\
+         view_mode={view_mode}\ncamera_yaw={camera_yaw}\ncamera_pitch={camera_pitch}\n\
+         camera_distance={camera_distance}\ncamera_target_x={camera_target_x}\n\
+         camera_target_y={camera_target_y}\ncamera_target_z={camera_target_z}\n\
+         show_log={show_log}\nshow_history={show_history}\n\
+         show_validation={show_validation}\nshow_timeline={show_timeline}\n\
+         show_environment={show_environment}\n",
+        center_x = settings.center[0],
+        center_y = settings.center[1],
+        zoom = settings.zoom,
+        show_grid = settings.show_grid,
+        show_grid3d = settings.show_grid3d,
+        show_colliders = settings.show_colliders,
+        snap = settings.snap,
+        hierarchy_width = settings.hierarchy_width,
+        assets_width = settings.assets_width,
+        inspector_width = settings.inspector_width,
+        console_height = settings.console_height,
+        camera_yaw = settings.camera.yaw,
+        camera_pitch = settings.camera.pitch,
+        camera_distance = settings.camera.distance,
+        camera_target_x = settings.camera.target[0],
+        camera_target_y = settings.camera.target[1],
+        camera_target_z = settings.camera.target[2],
+        show_log = settings.show_log,
+        show_history = settings.show_history,
+        show_validation = settings.show_validation,
+        show_timeline = settings.show_timeline,
+        show_environment = settings.show_environment,
     )
 }
 
@@ -142,9 +198,78 @@ pub(crate) fn decode(contents: &str) -> EditorSettings {
                     settings.asset_view
                 };
             }
+            "hierarchy_width" => {
+                if let Some(number) = finite(value) {
+                    settings.hierarchy_width = layout::hierarchy_width(number);
+                }
+            }
+            "assets_width" => {
+                if let Some(number) = finite(value) {
+                    settings.assets_width = layout::assets_width(number);
+                }
+            }
+            "inspector_width" => {
+                if let Some(number) = finite(value) {
+                    settings.inspector_width = layout::inspector_width(number);
+                }
+            }
+            "console_height" => {
+                if let Some(number) = finite(value) {
+                    settings.console_height = layout::console_height(number);
+                }
+            }
+            "view_mode" => {
+                settings.view_mode = if value.eq_ignore_ascii_case("2d") {
+                    ViewMode::TwoD
+                } else if value.eq_ignore_ascii_case("3d") {
+                    ViewMode::ThreeD
+                } else {
+                    settings.view_mode
+                };
+            }
+            "camera_yaw" => {
+                if let Some(number) = finite(value) {
+                    settings.camera.yaw = number;
+                }
+            }
+            "camera_pitch" => {
+                if let Some(number) = finite(value) {
+                    settings.camera.pitch = number;
+                }
+            }
+            "camera_distance" => {
+                if let Some(number) = finite(value) {
+                    settings.camera.distance = number;
+                }
+            }
+            "camera_target_x" => {
+                if let Some(number) = finite(value) {
+                    settings.camera.target[0] = number;
+                }
+            }
+            "camera_target_y" => {
+                if let Some(number) = finite(value) {
+                    settings.camera.target[1] = number;
+                }
+            }
+            "camera_target_z" => {
+                if let Some(number) = finite(value) {
+                    settings.camera.target[2] = number;
+                }
+            }
+            "show_log" => settings.show_log = boolean(value, settings.show_log),
+            "show_history" => settings.show_history = boolean(value, settings.show_history),
+            "show_validation" => {
+                settings.show_validation = boolean(value, settings.show_validation)
+            }
+            "show_timeline" => settings.show_timeline = boolean(value, settings.show_timeline),
+            "show_environment" => {
+                settings.show_environment = boolean(value, settings.show_environment)
+            }
             _ => {}
         }
     }
+    settings.camera = clamp_camera(settings.camera);
     settings
 }
 
@@ -207,6 +332,7 @@ mod tests {
             transform_space: TransformSpace::Local,
             shading_mode: ShadingMode::Lit,
             asset_view: AssetView::Grid,
+            ..EditorSettings::default()
         };
         assert_eq!(decode(&encode(&settings)), settings);
     }
@@ -288,5 +414,59 @@ mod tests {
             decode(&encode(&settings)).assets_root,
             "assets/rutaconsalto"
         );
+    }
+
+    #[test]
+    fn layout_windows_and_camera_round_trip() {
+        let settings = EditorSettings {
+            hierarchy_width: 250.0,
+            assets_width: 210.0,
+            inspector_width: 350.0,
+            console_height: 200.0,
+            view_mode: ViewMode::TwoD,
+            camera: Camera3D {
+                yaw: 1.25,
+                pitch: -0.75,
+                distance: 30.0,
+                target: [1.0, 2.0, 3.0],
+            },
+            show_log: true,
+            show_history: true,
+            show_validation: false,
+            show_timeline: true,
+            show_environment: false,
+            ..EditorSettings::default()
+        };
+        assert_eq!(decode(&encode(&settings)), settings);
+    }
+
+    #[test]
+    fn layout_and_camera_values_are_clamped_independently() {
+        let text = "hierarchy_width=5\nassets_width=9999\ninspector_width=NaN\n\
+                    console_height=-1\nview_mode=raro\ncamera_pitch=9\n\
+                    camera_distance=9999\ncamera_target_x=NaN\nshow_timeline=true\n";
+        let settings = decode(text);
+        assert_eq!(settings.hierarchy_width, layout::HIERARCHY_RANGE.0);
+        assert_eq!(settings.assets_width, layout::ASSETS_RANGE.1);
+        assert_eq!(settings.inspector_width, layout::INSPECTOR_WIDTH);
+        assert_eq!(settings.console_height, layout::CONSOLE_RANGE.0);
+        assert_eq!(settings.view_mode, ViewMode::default());
+        assert_eq!(settings.camera.pitch, 1.5);
+        assert_eq!(settings.camera.distance, crate::view3d::MAX_DISTANCE);
+        assert_eq!(settings.camera.target[0], 0.0);
+        assert!(settings.show_timeline);
+        assert!(!settings.show_history);
+    }
+
+    #[test]
+    fn old_settings_keep_the_layout_defaults() {
+        let settings = decode("assets_root=assets/ruta\n");
+        assert_eq!(settings.hierarchy_width, layout::HIERARCHY_WIDTH);
+        assert_eq!(settings.assets_width, layout::ASSETS_WIDTH);
+        assert_eq!(settings.inspector_width, layout::INSPECTOR_WIDTH);
+        assert_eq!(settings.console_height, layout::CONSOLE_HEIGHT);
+        assert_eq!(settings.view_mode, ViewMode::default());
+        assert_eq!(settings.camera, Camera3D::default());
+        assert!(!settings.show_timeline);
     }
 }

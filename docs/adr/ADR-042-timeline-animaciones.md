@@ -1,6 +1,6 @@
 # ADR-042: Timeline de animaciones en el editor
 
-- Estado: Supersedida por ADR-060 en edición y *scrub*; la reproducción sigue vigente
+- Estado: Supersedida por ADR-060 en edición y *scrub*, y por ADR-061 en la persistencia de si la ventana está abierta; la reproducción sigue vigente
 - Fecha: 2026-11-27
 - Relacionada: ADR-027 (escenas v2 con clips), ADR-030 (inspector de componentes), ADR-019/020 (GUI opcional), ADR-060 (timeline editable)
 

@@ -99,25 +99,28 @@ pub(crate) fn view_mode_switch(app: &mut EditorApp, ui: &mut Ui) {
     if ui
         .selectable_label(app.view_mode == ViewMode::TwoD, ViewMode::TwoD.label())
         .clicked()
+        && set_view_mode(app, ViewMode::TwoD)
     {
-        set_view_mode(app, ViewMode::TwoD);
+        app.save_settings();
     }
     if ui
         .selectable_label(app.view_mode == ViewMode::ThreeD, ViewMode::ThreeD.label())
         .clicked()
+        && set_view_mode(app, ViewMode::ThreeD)
     {
-        set_view_mode(app, ViewMode::ThreeD);
+        app.save_settings();
     }
 }
 
-fn set_view_mode(app: &mut EditorApp, mode: ViewMode) {
+fn set_view_mode(app: &mut EditorApp, mode: ViewMode) -> bool {
     if app.view_mode == mode {
-        return;
+        return false;
     }
     commit_preview(app);
     app.view_mode = mode;
     app.drag = CanvasDrag::None;
     app.view3d_drag = Drag3D::None;
+    true
 }
 
 pub(crate) fn canvas_ui(app: &mut EditorApp, ui: &mut Ui) {
