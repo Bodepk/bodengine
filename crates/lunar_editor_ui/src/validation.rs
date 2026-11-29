@@ -75,6 +75,24 @@ pub(crate) fn validate(
                 | Component::Image { asset }
                 | Component::Sprite { asset, .. }
                 | Component::Audio { asset, .. } => Some(asset.as_str()),
+                Component::Collider2D { shape, .. } => {
+                    if !crate::colliders::valid_half(&crate::colliders::half2(*shape)) {
+                        issues.push(Issue::error(format!(
+                            "Entidad #{}: colisionador 2D con dimensiones inválidas",
+                            entity.id
+                        )));
+                    }
+                    None
+                }
+                Component::Collider3D { shape, .. } => {
+                    if !crate::colliders::valid_half(&crate::colliders::half3(*shape)) {
+                        issues.push(Issue::error(format!(
+                            "Entidad #{}: colisionador 3D con dimensiones inválidas",
+                            entity.id
+                        )));
+                    }
+                    None
+                }
                 Component::PrefabRef { name } => {
                     if !scene.prefabs.iter().any(|prefab| prefab.name == *name) {
                         issues.push(Issue::warn(format!(
@@ -84,7 +102,6 @@ pub(crate) fn validate(
                     }
                     None
                 }
-                _ => None,
             };
             if let Some(asset) =
                 asset.filter(|path| !path.is_empty() && !asset_exists(path, entries, guids))
@@ -185,7 +202,7 @@ pub(crate) fn validation_ui(app: &mut EditorApp, ui: &mut Ui) {
 mod tests {
     use super::*;
     use crate::scripts::Binding;
-    use lunar_scenes::{AnimationClip, SceneEntity, SpriteMeta};
+    use lunar_scenes::{AnimationClip, BodyType, SceneEntity, Shape2D, Shape3D, SpriteMeta};
     use std::collections::HashMap;
 
     fn meta() -> SpriteMeta {
@@ -278,6 +295,44 @@ mod tests {
         );
         assert!(issues.iter().any(|issue| issue.message.contains("#99")));
         assert!(issues.iter().any(|issue| issue.severity == Severity::Error));
+    }
+
+    #[test]
+    fn invalid_collider_dimensions_are_reported() {
+        let mut scene = Scene::new();
+        let mut entity = SceneEntity::new(1);
+        entity.components.extend([
+            Component::Collider2D {
+                shape: Shape2D::Ball { radius: -1.0 },
+                body: BodyType::Fixed,
+            },
+            Component::Collider3D {
+                shape: Shape3D::Cuboid {
+                    half_extents: [f32::NAN, 1.0, 1.0],
+                },
+                body: BodyType::Sensor,
+            },
+        ]);
+        scene.entities.push(entity);
+        let issues = validate(
+            &scene,
+            &[],
+            &GuidIndex::default(),
+            &ScriptMap::default(),
+            "",
+        );
+        assert_eq!(issues.len(), 2);
+        assert!(issues.iter().all(|issue| issue.severity == Severity::Error));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.message.contains("colisionador 2D"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.message.contains("colisionador 3D"))
+        );
     }
 
     #[test]

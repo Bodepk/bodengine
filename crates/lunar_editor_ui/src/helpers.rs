@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use egui::Ui;
-use lunar_scenes::{BodyType, Component, Scene, SceneEntity, Shape2D};
+use lunar_scenes::{BodyType, Component, Scene, SceneEntity, Shape2D, Shape3D};
 
 /// Siguiente id libre: el mayor existente más uno, empezando por 1.
 #[must_use]
@@ -187,6 +187,16 @@ pub(crate) fn prefab_component(name: &str) -> Component {
 pub(crate) fn collider2_component() -> Component {
     Component::Collider2D {
         shape: Shape2D::Ball { radius: 0.5 },
+        body: BodyType::Fixed,
+    }
+}
+
+/// Colisionador 3D inicial: caja fija de 1×1×1 (ADR-053).
+pub(crate) fn collider3_component() -> Component {
+    Component::Collider3D {
+        shape: Shape3D::Cuboid {
+            half_extents: [0.5; 3],
+        },
         body: BodyType::Fixed,
     }
 }

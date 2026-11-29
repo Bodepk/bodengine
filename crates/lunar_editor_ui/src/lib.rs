@@ -9,6 +9,7 @@ mod assets;
 #[cfg(test)]
 mod audit;
 mod canvas;
+mod colliders;
 mod components;
 mod config;
 mod console;

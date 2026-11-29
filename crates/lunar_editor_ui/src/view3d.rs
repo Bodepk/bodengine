@@ -982,6 +982,13 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
         {
             app.save_settings();
         }
+        if ui
+            .checkbox(&mut app.show_colliders, "Colisionadores")
+            .on_hover_text("Mostrar las envolventes de los colisionadores (ADR-053)")
+            .changed()
+        {
+            app.save_settings();
+        }
         egui::ComboBox::from_label("Sombreado")
             .selected_text(app.shading_mode.label())
             .show_ui(ui, |ui| {
@@ -1048,6 +1055,7 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
     }
     paint_axes(ui, rect, app.camera3d);
     paint_entities(app, ui, rect, app.camera3d);
+    crate::colliders::paint_colliders3d(app, ui, rect, app.camera3d);
     paint_gizmo(app, ui, rect, app.camera3d);
     let pointer = response.hover_pos().filter(|point| rect.contains(*point));
     handle_camera(app, ui, rect, &response);

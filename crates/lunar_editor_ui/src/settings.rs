@@ -22,6 +22,8 @@ pub(crate) struct EditorSettings {
     pub(crate) show_grid: bool,
     /// Rejilla del suelo de la vista 3D (ADR-052).
     pub(crate) show_grid3d: bool,
+    /// Superposición de colisionadores en ambos viewports (ADR-053).
+    pub(crate) show_colliders: bool,
     pub(crate) snap: bool,
     /// Espacio del gizmo (E14). Se guarda como texto estable, no como `Debug`.
     pub(crate) transform_space: TransformSpace,
@@ -39,6 +41,7 @@ impl Default for EditorSettings {
             zoom: 48.0,
             show_grid: true,
             show_grid3d: true,
+            show_colliders: true,
             snap: false,
             transform_space: TransformSpace::default(),
             shading_mode: ShadingMode::default(),
@@ -65,12 +68,13 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         AssetView::Grid => "grid",
     };
     format!(
-        "assets_root={root}\ncenter_x={}\ncenter_y={}\nzoom={}\nshow_grid={}\nshow_grid3d={}\nsnap={}\ntransform_space={space}\nshading_mode={shading}\nasset_view={view}\n",
+        "assets_root={root}\ncenter_x={}\ncenter_y={}\nzoom={}\nshow_grid={}\nshow_grid3d={}\nshow_colliders={}\nsnap={}\ntransform_space={space}\nshading_mode={shading}\nasset_view={view}\n",
         settings.center[0],
         settings.center[1],
         settings.zoom,
         settings.show_grid,
         settings.show_grid3d,
+        settings.show_colliders,
         settings.snap
     )
 }
@@ -107,6 +111,7 @@ pub(crate) fn decode(contents: &str) -> EditorSettings {
             }
             "show_grid" => settings.show_grid = boolean(value, settings.show_grid),
             "show_grid3d" => settings.show_grid3d = boolean(value, settings.show_grid3d),
+            "show_colliders" => settings.show_colliders = boolean(value, settings.show_colliders),
             "snap" => settings.snap = boolean(value, settings.snap),
             "transform_space" => {
                 settings.transform_space = if value.eq_ignore_ascii_case("local") {
@@ -197,6 +202,7 @@ mod tests {
             zoom: 96.0,
             show_grid: false,
             show_grid3d: false,
+            show_colliders: false,
             snap: true,
             transform_space: TransformSpace::Local,
             shading_mode: ShadingMode::Lit,
@@ -242,14 +248,22 @@ mod tests {
 
     #[test]
     fn invalid_fields_fall_back_independently() {
-        let text = "assets_root=\ncenter_x=NaN\ncenter_y=4\nzoom=inf\nshow_grid=quizá\nshow_grid3d=quizá\nsnap=true\n";
+        let text = "assets_root=\ncenter_x=NaN\ncenter_y=4\nzoom=inf\nshow_grid=quizá\nshow_grid3d=quizá\nshow_colliders=quizá\nsnap=true\n";
         let settings = decode(text);
         assert_eq!(settings.assets_root, DEFAULT_ASSETS_ROOT);
         assert_eq!(settings.center, [0.0, 4.0]);
         assert_eq!(settings.zoom, 48.0);
         assert!(settings.show_grid);
         assert!(settings.show_grid3d);
+        assert!(settings.show_colliders);
         assert!(settings.snap);
+    }
+
+    #[test]
+    fn collider_overlay_preference_round_trips() {
+        assert!(!decode("show_colliders=false").show_colliders);
+        assert!(decode("show_colliders=TRUE").show_colliders);
+        assert!(encode(&EditorSettings::default()).contains("show_colliders=true"));
     }
 
     #[test]

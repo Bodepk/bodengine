@@ -124,6 +124,10 @@ pub(crate) fn canvas_ui(app: &mut EditorApp, ui: &mut Ui) {
     let mut preferences_changed = false;
     ui.horizontal(|ui| {
         preferences_changed |= ui.checkbox(&mut app.show_grid, "Rejilla").changed();
+        preferences_changed |= ui
+            .toggle_value(&mut app.show_colliders, "Col")
+            .on_hover_text("Mostrar colisionadores en ambos viewports (ADR-053)")
+            .changed();
         preferences_changed |= ui.checkbox(&mut app.snap, "Snap 0.25 / 15°").changed();
         ui.label(format!("Zoom {:.0}", app.zoom));
         ui.label(format!("Herramienta: {}", app.transform_mode.label()));
@@ -208,6 +212,7 @@ pub(crate) fn canvas_ui(app: &mut EditorApp, ui: &mut Ui) {
     for item in &items {
         paint_item(ui, item);
     }
+    crate::colliders::paint_colliders2d(app, ui, rect, view);
     paint_selection(
         ui,
         &items,

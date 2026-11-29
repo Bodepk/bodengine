@@ -11,8 +11,8 @@ use crate::canvas::{CanvasDrag, canvas_ui};
 use crate::environment::Environment;
 use crate::file_picker::{FilePicker, PickerMode, absolute_dir, parent_dir};
 use crate::helpers::{
-    audio_component, collider2_component, hierarchy_ids, image_component, next_entity_id,
-    range_ids, toggle_selection, union_selection,
+    audio_component, collider2_component, collider3_component, hierarchy_ids, image_component,
+    next_entity_id, range_ids, toggle_selection, union_selection,
 };
 use crate::import_options::{ImportOptions, ReimportWatcher};
 use crate::layout;
@@ -150,6 +150,8 @@ pub(crate) struct EditorApp {
     pub(crate) show_grid: bool,
     /// Rejilla del suelo de la vista 3D (ADR-052); se persiste con el resto.
     pub(crate) show_grid3d: bool,
+    /// Superposición de colisionadores (ADR-053); se persiste como la rejilla.
+    pub(crate) show_colliders: bool,
     pub(crate) snap: bool,
     pub(crate) transform_mode: TransformMode,
     /// Espacio del gizmo de grupo (E14), persistido con el resto de preferencias.
@@ -272,6 +274,7 @@ impl EditorApp {
             zoom: settings.zoom,
             show_grid: settings.show_grid,
             show_grid3d: settings.show_grid3d,
+            show_colliders: settings.show_colliders,
             snap: settings.snap,
             transform_mode: TransformMode::default(),
             transform_space: settings.transform_space,
@@ -810,6 +813,7 @@ impl EditorApp {
             zoom: self.zoom,
             show_grid: self.show_grid,
             show_grid3d: self.show_grid3d,
+            show_colliders: self.show_colliders,
             snap: self.snap,
             transform_space: self.transform_space,
             shading_mode: self.shading_mode,
@@ -1611,6 +1615,7 @@ impl EditorApp {
             }
             None => match template {
                 EntityTemplate::Collider2D => Some(collider2_component()),
+                EntityTemplate::Collider3D => Some(collider3_component()),
                 _ => None,
             },
         };

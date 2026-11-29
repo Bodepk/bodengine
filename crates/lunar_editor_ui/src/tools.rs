@@ -66,6 +66,8 @@ pub(crate) enum EntityTemplate {
     Sprite,
     Audio,
     Collider2D,
+    /// Colisionador 3D del esquema v2 (ADR-053).
+    Collider3D,
     Mesh,
     Camera2D,
     Light2D,
@@ -81,11 +83,12 @@ pub(crate) enum EntityTemplate {
 
 impl EntityTemplate {
     /// Orden estable del menú.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Empty,
         Self::Sprite,
         Self::Audio,
         Self::Collider2D,
+        Self::Collider3D,
         Self::Mesh,
         Self::Camera2D,
         Self::Light2D,
@@ -113,6 +116,7 @@ impl EntityTemplate {
             Self::Sprite => "Sprite (primer PNG/JPEG)",
             Self::Audio => "Audio (primer WAV)",
             Self::Collider2D => "Colisionador 2D",
+            Self::Collider3D => "Colisionador 3D",
             Self::Mesh => "Malla (primer glTF)",
             Self::Camera2D => "Cámara 2D (marcador)",
             Self::Light2D => "Luz 2D (marcador)",
@@ -133,6 +137,7 @@ impl EntityTemplate {
             Self::Sprite => format!("Sprite {id}"),
             Self::Audio => format!("Audio {id}"),
             Self::Collider2D => format!("Colisionador {id}"),
+            Self::Collider3D => format!("Colisionador 3D {id}"),
             Self::Mesh => format!("Malla {id}"),
             Self::Camera2D => format!("Cámara 2D {id}"),
             Self::Light2D => format!("Luz 2D {id}"),
@@ -154,6 +159,7 @@ impl EntityTemplate {
             Self::Mesh => Some(AssetKind::Mesh),
             Self::Empty
             | Self::Collider2D
+            | Self::Collider3D
             | Self::Camera2D
             | Self::Light2D
             | Self::Light3D
@@ -200,6 +206,7 @@ impl EntityTemplate {
             | Self::Sprite
             | Self::Audio
             | Self::Collider2D
+            | Self::Collider3D
             | Self::Mesh
             | Self::Camera2D
             | Self::Light2D
@@ -237,6 +244,7 @@ mod tests {
         for template in [
             EntityTemplate::Empty,
             EntityTemplate::Collider2D,
+            EntityTemplate::Collider3D,
             EntityTemplate::Camera2D,
             EntityTemplate::Light2D,
         ] {

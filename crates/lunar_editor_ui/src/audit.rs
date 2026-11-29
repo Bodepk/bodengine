@@ -105,6 +105,7 @@ fn the_full_editor_draws_every_main_surface_at_supported_sizes() {
             "2D",
             "3D",
             "Rejilla",
+            "Colisionadores",
         ] {
             assert!(
                 has_text(&output, expected),
@@ -136,9 +137,38 @@ fn the_2d_canvas_also_offers_the_3d_switch() {
     let (ctx, mut app) = app_at(size);
     app.view_mode = ViewMode::TwoD;
     let output = render(&mut app, &ctx, size);
-    for expected in ["Zoom", "Herramienta", "2D", "3D"] {
+    for expected in ["Zoom", "Herramienta", "2D", "3D", "Col"] {
         assert!(has_text(&output, expected), "falta '{expected}' en 2D");
     }
+}
+
+#[test]
+fn collider_overlays_appear_in_both_viewports_and_can_be_hidden() {
+    let size = Vec2::new(1280.0, 720.0);
+    let (ctx, mut app) = app_at(size);
+    app.create_from_template(EntityTemplate::Collider2D);
+    app.create_from_template(EntityTemplate::Collider3D);
+
+    let output = render(&mut app, &ctx, size);
+    assert!(
+        has_text(&output, "Fijo"),
+        "falta la etiqueta del colisionador 3D"
+    );
+
+    app.view_mode = ViewMode::TwoD;
+    app.select_clicked(1, false, false);
+    let output = render(&mut app, &ctx, size);
+    assert!(
+        has_text(&output, "Fijo"),
+        "falta la etiqueta del colisionador 2D"
+    );
+
+    app.show_colliders = false;
+    let output = render(&mut app, &ctx, size);
+    assert!(
+        !has_text(&output, "Fijo"),
+        "la superposición sigue visible al desactivarla"
+    );
 }
 
 #[test]

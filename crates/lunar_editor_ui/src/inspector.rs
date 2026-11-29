@@ -5,9 +5,9 @@ use lunar_scenes::Transform;
 use crate::app::{ComponentEdit, EditorApp};
 use crate::components::component_editor_ui;
 use crate::helpers::{
-    audio_component, collider2_component, component_label, drag_array, image_component,
-    prefab_component, quaternion_from_degrees, snap_degrees, snap_scale, snap_to_grid,
-    sprite_component,
+    audio_component, collider2_component, collider3_component, component_label, drag_array,
+    image_component, prefab_component, quaternion_from_degrees, snap_degrees, snap_scale,
+    snap_to_grid, sprite_component,
 };
 use crate::lights::Light;
 
@@ -264,6 +264,12 @@ pub(crate) fn inspector_ui(app: &mut EditorApp, ui: &mut Ui) {
             app.apply(EditorCommand::AddComponent {
                 id,
                 component: collider2_component(),
+            });
+        }
+        if ui.button("+ Col3D").clicked() {
+            app.apply(EditorCommand::AddComponent {
+                id,
+                component: collider3_component(),
             });
         }
         if ui.button("+ Prefab").clicked() {
