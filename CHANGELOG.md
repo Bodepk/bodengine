@@ -7,6 +7,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 ### Añadido
 
 - ADR-054: `InputState::edge_epoch()` y `clear_edges()` para distinguir flancos nuevos de pendientes, y callbacks aditivos `PlatformApp::on_cursor_left()` y `on_focus_lost()` sin cambios en la ABI `0.2.0`.
+- ADR-055: `AudioPlayer::prune_finished()` para retirar reproducciones terminadas; los ids públicos de la bridge se podan en cada frame.
 - Textos completos `LICENSE-MIT` y `LICENSE-APACHE` en la raíz, acordes con la licencia declarada en `Cargo.toml` (B-01).
 - El editor gráfico pide confirmación antes de descartar cambios sin guardar al crear una escena nueva o abrir otra, con opciones de guardar, no guardar o cancelar.
 - «Guardar como» en la barra de herramientas y desplegable de escenas recientes (hasta ocho rutas), persistido como texto plano en el directorio de configuración del usuario sin dependencias nuevas.
@@ -56,6 +57,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - Antes, escalar y rotar solo tenían tirador para una entidad; ahora comparten el mismo gizmo de grupo que mover. El espacio elegido se guarda en `settings.txt` como `transform_space=global|local`.
 - La barra superior se organiza en menús `Archivo`, `Editar` y `Ver`, con los controles secundarios en secciones plegables; el conmutador `2D`/`3D` está siempre en la barra superior, visible en ambos viewports.
 - El contador de entidades pasa de la barra superior a la barra de estado (`Listo · N entidad(es)`) y el título «Lunar Editor» deja de repetirse junto a «Archivo».
+- `AudioPlayer::set_volume` toma `&mut self` y guarda el volumen por reproducción (ADR-055); la ABI de `lunar_bridge` no cambia.
 - `show_grid3d` y `show_colliders` se guardan en `settings.txt` junto al resto de preferencias de visualización del editor.
 
 ### Corregido
@@ -64,6 +66,8 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - H-02: los flancos de input sobreviven a frames sin substeps y se consumen solo en el primer substep; la bridge los entrega una sola vez por generación (test de 7 ms incluido).
 - M-05: la plataforma pausa el bucle con `ControlFlow::Wait` cuando el frame se omite, reactiva el redraw al recuperar tamaño o foco y recrea la surface perdida conservando dispositivo y sprites.
 - M-06: al perder el foco se liberan teclas y botones registrados y se invalidan flancos y cursor; `CursorLeft` también invalida el cursor. Escape sigue cerrando el bucle y `Key` no se amplía en este lote.
+- H-03: los sprites se agrupan por tramos consecutivos, así que `[A, B, A]` conserva su orden de dibujo; los vectores de vértices y lotes se reutilizan entre frames.
+- M-01/M-02: el volumen efectivo es `maestro × volumen de la reproducción` en lugar de pisarse, los bytes WAV se comparten con `Arc` y las reproducciones terminadas se podan también en la bridge.
 - La cabecera de cada clip de animación mantiene su estado abierto al renombrar el clip, usando un id estable en lugar del título dinámico.
 - Las entidades sin asset cargado vuelven a ser seleccionables y arrastrables en el lienzo, con un cuerpo de 1×1 unidades antes de escala.
 - El explorador de escenas ya no se queda atrapado en `examples`: parte de una ruta absoluta, «Subir» llega hasta la raíz y la vista «Equipo» lista las unidades disponibles.

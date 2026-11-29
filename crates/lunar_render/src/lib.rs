@@ -178,6 +178,26 @@ impl Sprite {
     fn frame_count(&self) -> u32 {
         self.columns * self.rows
     }
+
+    fn layout(&self) -> SpriteLayout {
+        SpriteLayout {
+            columns: self.columns,
+            frame_width: self.frame_width,
+            frame_height: self.frame_height,
+            texture_width: self.texture_width,
+            texture_height: self.texture_height,
+        }
+    }
+}
+
+/// Datos de recorte necesarios para generar vértices, sin recursos GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SpriteLayout {
+    columns: u32,
+    frame_width: u32,
+    frame_height: u32,
+    texture_width: u32,
+    texture_height: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -223,6 +243,9 @@ pub struct Renderer<'surface> {
     sprite_vertex_capacity: usize,
     sprites: HashMap<SpriteId, Sprite>,
     sprite_draws: Vec<SpriteDraw>,
+    /// Scratch reutilizado cada frame; los lotes son tramos consecutivos (H-03).
+    sprite_scratch_bytes: Vec<u8>,
+    sprite_scratch_batches: Vec<SpriteBatch>,
     next_sprite: u64,
     needs_reconfigure: bool,
 }
@@ -284,6 +307,8 @@ impl<'surface> Renderer<'surface> {
             sprite_vertex_capacity: (SPRITE_INITIAL_QUADS * 6) * SPRITE_VERTEX_STRIDE as usize,
             sprites: HashMap::new(),
             sprite_draws: Vec::new(),
+            sprite_scratch_bytes: Vec::new(),
+            sprite_scratch_batches: Vec::new(),
             next_sprite: 0,
             needs_reconfigure: false,
         })
@@ -452,57 +477,70 @@ impl<'surface> Renderer<'surface> {
         self.sprite_draws.clear();
     }
 
-    fn sprite_batches_and_bytes(&self) -> (Vec<u8>, Vec<SpriteBatch>) {
-        let mut groups: Vec<(SpriteId, Vec<&SpriteDraw>)> = Vec::new();
-        for draw in &self.sprite_draws {
-            if let Some((_, draws)) = groups.iter_mut().find(|(id, _)| *id == draw.sprite) {
-                draws.push(draw);
-            } else {
-                groups.push((draw.sprite, vec![draw]));
-            }
+    /// Genera los vértices de un dibujo y lo fusiona solo con el tramo anterior
+    /// de la misma hoja, preservando el orden de envío (H-03).
+    fn append_sprite_vertices(
+        bytes: &mut Vec<u8>,
+        batches: &mut Vec<SpriteBatch>,
+        sprite: SpriteId,
+        layout: SpriteLayout,
+        draw: &SpriteDraw,
+    ) {
+        let offset = bytes.len() as u64;
+        let column = draw.frame % layout.columns;
+        let row = draw.frame / layout.columns;
+        let mut u0 = (column * layout.frame_width) as f32 / layout.texture_width as f32;
+        let mut u1 = ((column + 1) * layout.frame_width) as f32 / layout.texture_width as f32;
+        let v0 = (row * layout.frame_height) as f32 / layout.texture_height as f32;
+        let v1 = ((row + 1) * layout.frame_height) as f32 / layout.texture_height as f32;
+        if draw.flip_x {
+            std::mem::swap(&mut u0, &mut u1);
         }
 
-        let mut bytes = Vec::new();
-        let mut batches = Vec::with_capacity(groups.len());
-        for (sprite_id, draws) in groups {
-            let Some(sprite) = self.sprites.get(&sprite_id) else {
-                continue;
-            };
-            let offset = bytes.len() as u64;
-            for draw in draws {
-                let column = draw.frame % sprite.columns;
-                let row = draw.frame / sprite.columns;
-                let mut u0 = (column * sprite.frame_width) as f32 / sprite.texture_width as f32;
-                let mut u1 =
-                    ((column + 1) * sprite.frame_width) as f32 / sprite.texture_width as f32;
-                let v0 = (row * sprite.frame_height) as f32 / sprite.texture_height as f32;
-                let v1 = ((row + 1) * sprite.frame_height) as f32 / sprite.texture_height as f32;
-                if draw.flip_x {
-                    std::mem::swap(&mut u0, &mut u1);
-                }
+        let half_width = draw.size[0] * 0.5;
+        let half_height = draw.size[1] * 0.5;
+        let [cx, cy] = draw.center;
+        push_sprite_vertex(bytes, [cx - half_width, cy + half_height], [u0, v0]);
+        push_sprite_vertex(bytes, [cx - half_width, cy - half_height], [u0, v1]);
+        push_sprite_vertex(bytes, [cx + half_width, cy + half_height], [u1, v0]);
+        push_sprite_vertex(bytes, [cx + half_width, cy + half_height], [u1, v0]);
+        push_sprite_vertex(bytes, [cx - half_width, cy - half_height], [u0, v1]);
+        push_sprite_vertex(bytes, [cx + half_width, cy - half_height], [u1, v1]);
 
-                let half_width = draw.size[0] * 0.5;
-                let half_height = draw.size[1] * 0.5;
-                let [cx, cy] = draw.center;
-                push_sprite_vertex(&mut bytes, [cx - half_width, cy + half_height], [u0, v0]);
-                push_sprite_vertex(&mut bytes, [cx - half_width, cy - half_height], [u0, v1]);
-                push_sprite_vertex(&mut bytes, [cx + half_width, cy + half_height], [u1, v0]);
-                push_sprite_vertex(&mut bytes, [cx + half_width, cy + half_height], [u1, v0]);
-                push_sprite_vertex(&mut bytes, [cx - half_width, cy - half_height], [u0, v1]);
-                push_sprite_vertex(&mut bytes, [cx + half_width, cy - half_height], [u1, v1]);
-            }
-            let size = bytes.len() as u64 - offset;
+        let size = bytes.len() as u64 - offset;
+        if let Some(last) = batches.last_mut()
+            && last.sprite == sprite
+            && last.offset + last.size == offset
+        {
+            last.size += size;
+        } else {
             batches.push(SpriteBatch {
-                sprite: sprite_id,
+                sprite,
                 offset,
                 size,
             });
         }
-        (bytes, batches)
     }
 
-    fn ensure_sprite_buffer(&mut self, bytes: &[u8]) {
-        let needed = bytes.len();
+    /// Reconstruye los scratch del frame sin asignar buffers nuevos (H-03).
+    fn rebuild_sprite_batches(&mut self) {
+        self.sprite_scratch_bytes.clear();
+        self.sprite_scratch_batches.clear();
+        for draw in &self.sprite_draws {
+            let Some(sprite) = self.sprites.get(&draw.sprite) else {
+                continue;
+            };
+            Self::append_sprite_vertices(
+                &mut self.sprite_scratch_bytes,
+                &mut self.sprite_scratch_batches,
+                draw.sprite,
+                sprite.layout(),
+                draw,
+            );
+        }
+    }
+
+    fn ensure_sprite_buffer(&mut self, needed: usize) {
         if needed > self.sprite_vertex_capacity {
             let minimum = SPRITE_INITIAL_QUADS * 6 * SPRITE_VERTEX_STRIDE as usize;
             let capacity = needed.next_power_of_two().max(minimum);
@@ -514,8 +552,6 @@ impl<'surface> Renderer<'surface> {
             });
             self.sprite_vertex_capacity = capacity;
         }
-        self.queue
-            .write_buffer(&self.sprite_vertex_buffer, 0, bytes);
     }
 
     /// Devuelve el tamaño actualmente renderizable.
@@ -602,9 +638,11 @@ impl<'surface> Renderer<'surface> {
     }
 
     fn present(&mut self, texture: SurfaceTexture) -> Result<(), RenderError> {
-        let (sprite_bytes, sprite_batches) = self.sprite_batches_and_bytes();
-        if !sprite_bytes.is_empty() {
-            self.ensure_sprite_buffer(&sprite_bytes);
+        self.rebuild_sprite_batches();
+        if !self.sprite_scratch_bytes.is_empty() {
+            self.ensure_sprite_buffer(self.sprite_scratch_bytes.len());
+            self.queue
+                .write_buffer(&self.sprite_vertex_buffer, 0, &self.sprite_scratch_bytes);
         }
 
         let view = texture
@@ -632,9 +670,9 @@ impl<'surface> Renderer<'surface> {
                 pass.set_vertex_buffer(0, self.triangle_buffer.slice(..));
                 pass.draw(0..3, 0..1);
             }
-            if !sprite_batches.is_empty() {
+            if !self.sprite_scratch_batches.is_empty() {
                 pass.set_pipeline(&self.sprite_pipeline);
-                for batch in &sprite_batches {
+                for batch in &self.sprite_scratch_batches {
                     let bind_group = &self.sprites[&batch.sprite].bind_group;
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.set_vertex_buffer(
@@ -828,5 +866,90 @@ fn push_sprite_vertex(bytes: &mut Vec<u8>, position: [f32; 2], uv: [f32; 2]) {
     }
     for component in uv {
         bytes.extend_from_slice(&component.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout() -> SpriteLayout {
+        SpriteLayout {
+            columns: 2,
+            frame_width: 16,
+            frame_height: 16,
+            texture_width: 32,
+            texture_height: 16,
+        }
+    }
+
+    fn draw(sprite: u64) -> SpriteDraw {
+        SpriteDraw {
+            sprite: SpriteId(sprite),
+            frame: 0,
+            flip_x: false,
+            center: [0.0, 0.0],
+            size: [1.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn interleaved_sheets_keep_submission_order() {
+        let mut bytes = Vec::new();
+        let mut batches = Vec::new();
+        for item in [draw(1), draw(2), draw(1)] {
+            Renderer::append_sprite_vertices(
+                &mut bytes,
+                &mut batches,
+                item.sprite,
+                layout(),
+                &item,
+            );
+        }
+
+        assert_eq!(
+            batches
+                .iter()
+                .map(|batch| batch.sprite.get())
+                .collect::<Vec<_>>(),
+            [1, 2, 1]
+        );
+        assert_eq!(
+            batches.iter().map(|batch| batch.size).sum::<u64>() as usize,
+            bytes.len()
+        );
+        assert_eq!(
+            batches
+                .iter()
+                .map(|batch| batch.size / SPRITE_VERTEX_STRIDE)
+                .sum::<u64>(),
+            18
+        );
+    }
+
+    #[test]
+    fn adjacent_draws_from_one_sheet_share_a_batch() {
+        let mut bytes = Vec::new();
+        let mut batches = Vec::new();
+        for item in [draw(7), draw(7), draw(8)] {
+            Renderer::append_sprite_vertices(
+                &mut bytes,
+                &mut batches,
+                item.sprite,
+                layout(),
+                &item,
+            );
+        }
+
+        assert_eq!(
+            batches
+                .iter()
+                .map(|batch| (batch.sprite.get(), batch.size))
+                .collect::<Vec<_>>(),
+            [
+                (7, 12 * SPRITE_VERTEX_STRIDE),
+                (8, 6 * SPRITE_VERTEX_STRIDE)
+            ]
+        );
     }
 }

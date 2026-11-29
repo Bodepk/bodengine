@@ -550,6 +550,7 @@ impl Engine {
     /// Avanza el reloj inyectado y devuelve el resultado del frame.
     fn tick(&mut self, elapsed_ns: u64) -> ffi::FrameStats {
         let started = Instant::now();
+        self.prune_finished_sounds();
         let replay = if self.replay_playing && self.replay_index < self.replay_frames.len() {
             let frame = self.replay_frames[self.replay_index];
             self.replay_index += 1;
@@ -578,6 +579,7 @@ impl Engine {
     /// Avanza con el reloj del sistema; el host lo llama una vez por frame.
     fn tick_system(&mut self) -> ffi::FrameStats {
         let started = Instant::now();
+        self.prune_finished_sounds();
         let now = self.system_clock.elapsed().as_nanos() as u64;
         let delta = now.saturating_sub(self.last_elapsed_ns);
         self.last_elapsed_ns = now;
@@ -1256,14 +1258,22 @@ impl Engine {
         public_id
     }
 
+    /// Poda reproducciones terminadas también en el mapa de ids público (M-02).
+    fn prune_finished_sounds(&mut self) {
+        self.player.prune_finished();
+        self.plays
+            .retain(|_, handle| self.player.is_playing(*handle));
+    }
+
     fn play_sound(&mut self, sound: u64) -> u64 {
         let Some(handle) = self.sound_ids.get(&sound).copied() else {
             return 0;
         };
-        let Some(data) = self.sounds.get(handle) else {
+        let Some(data) = self.sounds.get(handle).cloned() else {
             return 0;
         };
-        let Ok(handle) = self.player.play(data) else {
+        self.prune_finished_sounds();
+        let Ok(handle) = self.player.play(&data) else {
             return 0;
         };
         let public_id = self.next_play;

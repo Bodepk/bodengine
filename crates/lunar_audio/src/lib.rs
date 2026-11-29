@@ -8,6 +8,7 @@ use std::error::Error;
 use std::fmt;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Identificador opaco de un sonido dentro de un [`AudioStore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,10 +98,10 @@ impl fmt::Display for AudioError {
 
 impl Error for AudioError {}
 
-/// Sonido WAV poseído como bytes; cada reproducción crea su propio decoder.
+/// Sonido WAV poseído como bytes compartidos; cada reproducción crea su propio decoder (M-02).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoundData {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
 }
 
 impl SoundData {
@@ -144,7 +145,7 @@ impl AudioStore {
         }
         validate_wav(bytes)?;
         self.insert(SoundData {
-            bytes: bytes.to_vec(),
+            bytes: Arc::from(bytes),
         })
     }
 
@@ -192,11 +193,17 @@ impl AudioStore {
     }
 }
 
+/// Reproducción activa con su volumen propio, independiente del maestro (M-01).
+struct Playback {
+    player: rodio::Player,
+    volume: f32,
+}
+
 /// Reproductor que abre el dispositivo de salida solo cuando se reproduce.
 pub struct AudioPlayer {
     sink: Option<rodio::MixerDeviceSink>,
     next_handle: u64,
-    playing: HashMap<AudioHandle, rodio::Player>,
+    playing: HashMap<AudioHandle, Playback>,
     master_volume: f32,
 }
 
@@ -220,12 +227,13 @@ impl AudioPlayer {
 
     /// Reproduce un sonido y devuelve un handle para controlarlo.
     pub fn play(&mut self, sound: &SoundData) -> Result<AudioHandle, AudioError> {
+        self.prune_finished();
         let player = {
             let sink = self.ensure_sink()?;
-            rodio::play(sink.mixer(), Cursor::new(sound.bytes.clone()))
+            rodio::play(sink.mixer(), Cursor::new(Arc::clone(&sound.bytes)))
                 .map_err(|error| AudioError::Play(error.to_string()))?
         };
-        player.set_volume(self.master_volume);
+        player.set_volume(effective_volume(self.master_volume, 1.0));
 
         let next = self
             .next_handle
@@ -233,14 +241,20 @@ impl AudioPlayer {
             .ok_or(AudioError::HandleOverflow)?;
         let handle = AudioHandle(next);
         self.next_handle = next;
-        self.playing.insert(handle, player);
+        self.playing.insert(
+            handle,
+            Playback {
+                player,
+                volume: 1.0,
+            },
+        );
         Ok(handle)
     }
 
     /// Detiene una reproducción y libera su handle.
     pub fn stop(&mut self, handle: AudioHandle) -> bool {
-        if let Some(player) = self.playing.remove(&handle) {
-            player.stop();
+        if let Some(playback) = self.playing.remove(&handle) {
+            playback.player.stop();
             true
         } else {
             false
@@ -249,24 +263,37 @@ impl AudioPlayer {
 
     /// Detiene todas las reproducciones activas.
     pub fn stop_all(&mut self) {
-        for (_, player) in self.playing.drain() {
-            player.stop();
+        for (_, playback) in self.playing.drain() {
+            playback.player.stop();
         }
     }
 
-    /// Cambia el volumen de una reproducción.
-    pub fn set_volume(&self, handle: AudioHandle, volume: f32) -> Result<(), AudioError> {
-        let player = self.playing.get(&handle).ok_or(AudioError::UnknownHandle)?;
-        player.set_volume(clamp_volume(volume));
+    /// Cambia el volumen propio de una reproducción; el maestro se aplica después.
+    pub fn set_volume(&mut self, handle: AudioHandle, volume: f32) -> Result<(), AudioError> {
+        let playback = self
+            .playing
+            .get_mut(&handle)
+            .ok_or(AudioError::UnknownHandle)?;
+        playback.volume = clamp_volume(volume);
+        playback
+            .player
+            .set_volume(effective_volume(self.master_volume, playback.volume));
         Ok(())
     }
 
-    /// Cambia el volumen maestro y el de todas las reproducciones activas.
+    /// Cambia el volumen maestro sin sobrescribir el volumen por reproducción.
     pub fn set_master_volume(&mut self, volume: f32) {
         self.master_volume = clamp_volume(volume);
-        for player in self.playing.values() {
-            player.set_volume(self.master_volume);
+        for playback in self.playing.values_mut() {
+            playback
+                .player
+                .set_volume(effective_volume(self.master_volume, playback.volume));
         }
+    }
+
+    /// Elimina las reproducciones que ya terminaron sin intervención externa.
+    pub fn prune_finished(&mut self) {
+        self.playing.retain(|_, playback| !playback.player.empty());
     }
 
     /// Devuelve el volumen maestro, ya limitado a `[0.0, 1.0]`.
@@ -280,7 +307,7 @@ impl AudioPlayer {
     pub fn is_playing(&self, handle: AudioHandle) -> bool {
         self.playing
             .get(&handle)
-            .is_some_and(|player| !player.empty())
+            .is_some_and(|playback| !playback.player.empty())
     }
 
     /// Número de reproducciones registradas.
@@ -311,6 +338,12 @@ impl AudioPlayer {
 #[must_use]
 pub fn clamp_volume(volume: f32) -> f32 {
     volume.clamp(0.0, 1.0)
+}
+
+/// Volumen efectivo enviado a rodio: maestro × volumen de la reproducción (M-01).
+#[must_use]
+fn effective_volume(master: f32, volume: f32) -> f32 {
+    clamp_volume(master) * clamp_volume(volume)
 }
 
 fn validate_wav(bytes: &[u8]) -> Result<(), AudioLoadError> {
@@ -405,6 +438,21 @@ mod tests {
 
         let second = store.load_from_slice(&wav_bytes()).expect("second WAV");
         assert_eq!(second.get(), 2);
+    }
+
+    #[test]
+    fn master_and_per_play_volumes_are_composed() {
+        assert!((effective_volume(0.5, 0.8) - 0.4).abs() < f32::EPSILON);
+        assert_eq!(effective_volume(2.0, 0.5), 0.5);
+        assert_eq!(effective_volume(0.5, -1.0), 0.0);
+
+        let mut player = AudioPlayer::new();
+        player.set_master_volume(0.5);
+        assert_eq!(player.master_volume(), 0.5);
+        assert_eq!(
+            player.set_volume(AudioHandle(1), 0.5),
+            Err(AudioError::UnknownHandle)
+        );
     }
 
     #[test]
