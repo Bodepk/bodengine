@@ -428,7 +428,7 @@ impl Engine {
                 continue;
             };
             let down = frame.keys & (1 << (code - 1)) != 0;
-            let input = self.inner.input_mut();
+            let mut input = self.inner.input_mut();
             if down {
                 input.press(key);
             } else {
@@ -599,7 +599,7 @@ impl Engine {
         let Some(key) = from_key_code(code) else {
             return;
         };
-        let input = self.inner.input_mut();
+        let mut input = self.inner.input_mut();
         if pressed {
             input.press(key);
         } else {

@@ -7,7 +7,7 @@ use bevy_ecs::{
     component::Mutable, prelude::Bundle, prelude::IntoScheduleConfigs, system::ScheduleSystem,
 };
 
-pub use bevy_ecs::prelude::{Component, Mut, Query, Res, ResMut};
+pub use bevy_ecs::prelude::{Component, Mut, Query, Res, ResMut, Resource};
 
 use bevy_ecs::{schedule::Schedule as BevySchedule, world::World as BevyWorld};
 
@@ -60,6 +60,25 @@ impl World {
     pub fn count<T: Component>(&mut self) -> usize {
         let mut query = self.0.query::<&T>();
         query.iter(&self.0).count()
+    }
+
+    /// Inserta un recurso y devuelve si ya existía uno de ese tipo (ADR-056).
+    pub fn insert_resource<R: Resource>(&mut self, resource: R) -> bool {
+        let replaced = self.0.contains_resource::<R>();
+        self.0.insert_resource(resource);
+        replaced
+    }
+
+    /// Devuelve un recurso, si el mundo lo contiene.
+    #[must_use]
+    pub fn get_resource<R: Resource>(&self) -> Option<&R> {
+        self.0.get_resource::<R>()
+    }
+
+    /// Devuelve un recurso mutable, si el mundo lo contiene.
+    #[must_use]
+    pub fn get_resource_mut<R: Resource<Mutability = Mutable>>(&mut self) -> Option<Mut<'_, R>> {
+        self.0.get_resource_mut::<R>()
     }
 }
 
@@ -136,6 +155,20 @@ mod tests {
         assert!(!world.is_alive(id));
         assert!(!world.despawn(id));
         assert_eq!(world.count::<Position>(), 0);
+    }
+
+    #[derive(Resource, Debug, PartialEq)]
+    struct Score(u32);
+
+    #[test]
+    fn resources_can_be_inserted_read_and_mutated() {
+        let mut world = World::new();
+        assert!(world.get_resource::<Score>().is_none());
+        assert!(!world.insert_resource(Score(3)));
+        assert_eq!(world.get_resource::<Score>(), Some(&Score(3)));
+        world.get_resource_mut::<Score>().expect("resource").0 = 9;
+        assert!(world.insert_resource(Score(1)));
+        assert_eq!(world.get_resource::<Score>(), Some(&Score(1)));
     }
 
     #[test]

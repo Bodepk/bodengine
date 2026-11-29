@@ -2047,6 +2047,7 @@ dependencies = [
 name = "minimal_game"
 version = "0.2.0"
 dependencies = [
+ "bevy_ecs",
  "lunar",
 ]
 

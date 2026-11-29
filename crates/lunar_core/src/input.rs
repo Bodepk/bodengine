@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use lunar_ecs::Resource;
+
 /// Teclas que el motor expone a la lógica de juego.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -19,7 +21,7 @@ pub enum Key {
 }
 
 /// Estado de teclado en el frame actual.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Resource)]
 pub struct InputState {
     down: HashSet<Key>,
     just_pressed: HashSet<Key>,

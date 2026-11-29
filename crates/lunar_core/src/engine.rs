@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use lunar_ecs::{Schedule, World};
+use lunar_ecs::{Mut, Schedule, World};
 
-use crate::clock::{Clock, FixedStepClock, Tick};
+use crate::clock::{Clock, FIXED_DT, FixedStepClock, Tick};
 use crate::input::InputState;
+use crate::time::Time;
 
 /// Configuración del motor. `title` es Rust-side: la firma FFI se valida en H3 (ADR-004).
 #[derive(Debug, Clone)]
@@ -32,7 +33,6 @@ pub struct Engine {
     pub config: EngineConfig,
     pub world: World,
     pub schedule: Schedule,
-    input: InputState,
     step: Option<FixedStepClock>,
     pub tick_count: u64,
     pub frame_count: u64,
@@ -42,11 +42,13 @@ impl Engine {
     /// Crea un motor con la configuración dada.
     #[must_use]
     pub fn new(config: EngineConfig) -> Self {
+        let mut world = World::new();
+        world.insert_resource(InputState::default());
+        world.insert_resource(Time::default());
         Self {
             config,
-            world: World::new(),
+            world,
             schedule: Schedule::new(),
-            input: InputState::default(),
             step: None,
             tick_count: 0,
             frame_count: 0,
@@ -71,11 +73,31 @@ impl Engine {
             }
         };
 
+        {
+            let mut time = self
+                .world
+                .get_resource_mut::<Time>()
+                .expect("el motor inserta Time en new");
+            time.substep = 0;
+            time.alpha = tick.alpha;
+        }
+
         let mut first_substep = true;
-        for _ in 0..tick.substeps {
+        for index in 0..tick.substeps {
+            {
+                let mut time = self
+                    .world
+                    .get_resource_mut::<Time>()
+                    .expect("el motor inserta Time en new");
+                time.substep = index;
+                time.elapsed += FIXED_DT;
+            }
             self.schedule.run(&mut self.world);
             if first_substep {
-                self.input.clear_edges();
+                self.world
+                    .get_resource_mut::<InputState>()
+                    .expect("el motor inserta InputState en new")
+                    .clear_edges();
                 first_substep = false;
             }
             self.tick_count += 1;
@@ -85,14 +107,18 @@ impl Engine {
     }
 
     /// Estado de entrada mutable para la capa de plataforma.
-    pub fn input_mut(&mut self) -> &mut InputState {
-        &mut self.input
+    pub fn input_mut(&mut self) -> Mut<'_, InputState> {
+        self.world
+            .get_resource_mut::<InputState>()
+            .expect("el motor inserta InputState en new")
     }
 
     /// Estado de entrada de solo lectura.
     #[must_use]
-    pub const fn input(&self) -> &InputState {
-        &self.input
+    pub fn input(&self) -> &InputState {
+        self.world
+            .get_resource::<InputState>()
+            .expect("el motor inserta InputState en new")
     }
 
     /// Reinicia el reloj de paso fijo y los contadores (ADR-028).
@@ -103,6 +129,10 @@ impl Engine {
         self.step = None;
         self.tick_count = 0;
         self.frame_count = 0;
+        *self
+            .world
+            .get_resource_mut::<Time>()
+            .expect("el motor inserta Time en new") = Time::default();
     }
 }
 
@@ -111,7 +141,7 @@ mod tests {
     use super::*;
     use crate::clock::{FIXED_DT, MAX_SUBSTEPS, ManualClock};
     use crate::input::Key;
-    use lunar_ecs::Query;
+    use lunar_ecs::{Query, Res};
 
     // El derive de bevy necesita el crate presente; es solo dev-dependency (ADR-002).
     #[derive(bevy_ecs::component::Component)]
@@ -213,8 +243,54 @@ mod tests {
         engine.reset_timing();
         assert_eq!(engine.tick_count, 0);
         assert_eq!(engine.frame_count, 0);
+        assert_eq!(engine.world.get_resource::<Time>(), Some(&Time::default()));
         let tick = engine.update(&clock);
         assert_eq!(tick.substeps, 0);
         assert_eq!(engine.frame_count, 1);
+    }
+
+    #[derive(bevy_ecs::component::Component)]
+    struct Observed {
+        presses: u32,
+        elapsed: Duration,
+        substep: u32,
+    }
+
+    fn observe(input: Res<InputState>, time: Res<Time>, mut observed: Query<&mut Observed>) {
+        for mut entry in &mut observed {
+            if input.was_pressed(Key::W) {
+                entry.presses += 1;
+            }
+            entry.elapsed = time.elapsed;
+            entry.substep = time.substep;
+        }
+    }
+
+    #[test]
+    fn systems_can_read_input_and_time_resources() {
+        let mut engine = Engine::new(EngineConfig::new("test", 800, 600));
+        engine.schedule.add_system(observe);
+        let entity = engine.world.spawn(Observed {
+            presses: 0,
+            elapsed: Duration::ZERO,
+            substep: 0,
+        });
+        let mut clock = ManualClock::default();
+
+        engine.update(&clock);
+        assert_eq!(
+            engine.world.get::<Observed>(entity).unwrap().elapsed,
+            Duration::ZERO
+        );
+
+        engine.input_mut().press(Key::W);
+        clock.advance(FIXED_DT * 2);
+        let tick = engine.update(&clock);
+        assert_eq!(tick.substeps, 2);
+
+        let observed = engine.world.get::<Observed>(entity).unwrap();
+        assert_eq!(observed.presses, 1);
+        assert_eq!(observed.elapsed, FIXED_DT * 2);
+        assert_eq!(observed.substep, 1);
     }
 }

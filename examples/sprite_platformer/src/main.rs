@@ -169,7 +169,7 @@ impl Game {
 
 impl PlatformApp for Game {
     fn on_key(&mut self, key: Key, pressed: bool) {
-        let input = self.engine.input_mut();
+        let mut input = self.engine.input_mut();
         if pressed {
             input.press(key);
         } else {
