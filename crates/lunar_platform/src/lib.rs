@@ -1,4 +1,4 @@
-//! Único crate que depende de `winit` (ADR-006).
+//! Único crate que depende de `winit` (ADR-006, ADR-054).
 //!
 //! Traduce eventos de ventana a tipos de `lunar_core` y crea la surface nativa
 //! de `wgpu`. El estado GPU vive en `lunar_render` (ADR-009).
@@ -8,14 +8,15 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::error::EventLoopError;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[cfg(feature = "render")]
-use lunar_render::{Renderer, Viewport};
+use lunar_render::{RenderError, RenderOutcome, Renderer, Viewport};
 #[cfg(feature = "render")]
 use wgpu::rwh::{HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle as RawWindowHandle};
 
@@ -55,6 +56,12 @@ pub trait PlatformApp {
 
     /// Cursor en píxeles físicos relativos a la esquina superior izquierda.
     fn on_cursor(&mut self, _x: f64, _y: f64) {}
+
+    /// El cursor salió de la ventana; la aplicación puede invalidar su posición.
+    fn on_cursor_left(&mut self) {}
+
+    /// La ventana perdió el foco; se liberan teclas y botones registrados.
+    fn on_focus_lost(&mut self) {}
 
     /// Scroll acumulado del evento. `pixels` distingue `PixelDelta` de `LineDelta`.
     fn on_scroll(&mut self, _x: f32, _y: f32, _pixels: bool) {}
@@ -158,12 +165,66 @@ fn forward_scroll(app: &mut impl PlatformApp, delta: MouseScrollDelta) {
     }
 }
 
+/// Libera todo lo que estaba pulsado antes de perder el foco (ADR-054).
+fn release_tracked<A: PlatformApp>(
+    app: &mut A,
+    keys: &mut HashSet<Key>,
+    buttons: &mut HashSet<u32>,
+) {
+    for &key in keys.iter() {
+        app.on_key(key, false);
+    }
+    keys.clear();
+    for &button in buttons.iter() {
+        app.on_mouse_button(button, false);
+    }
+    buttons.clear();
+    app.on_focus_lost();
+}
+
 struct WinitHost<'a, A: PlatformApp> {
     config: WindowConfig,
     app: &'a mut A,
     window: Option<Arc<Window>>,
+    pressed_keys: HashSet<Key>,
+    pressed_buttons: HashSet<u32>,
+    #[cfg(feature = "render")]
+    instance: Option<wgpu::Instance>,
     #[cfg(feature = "render")]
     renderer: Option<Renderer<'static>>,
+}
+
+impl<A: PlatformApp> WinitHost<'_, A> {
+    /// Recrea una surface perdida sin reconstruir el dispositivo ni los sprites (ADR-054).
+    #[cfg(feature = "render")]
+    fn recreate_surface(&mut self) {
+        let Some(instance) = self.instance.clone() else {
+            return;
+        };
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let surface = match instance.create_surface(NativeWindowHandle(Arc::clone(&window))) {
+            Ok(surface) => surface,
+            Err(error) => {
+                eprintln!("no se pudo recrear la surface: {error}");
+                return;
+            }
+        };
+        let size = window.inner_size();
+        let viewport = Viewport::new(size.width, size.height).ok();
+        match &mut self.renderer {
+            Some(renderer) => {
+                if let Err(error) = renderer.replace_surface(surface, viewport) {
+                    eprintln!("no se pudo reconfigurar la surface: {error}");
+                }
+            }
+            None => match Renderer::new_blocking(&instance, surface, viewport) {
+                Ok(renderer) => self.renderer = Some(renderer),
+                Err(error) => eprintln!("no se pudo recrear el render: {error}"),
+            },
+        }
+    }
 }
 
 impl<A: PlatformApp> ApplicationHandler for WinitHost<'_, A> {
@@ -186,6 +247,7 @@ impl<A: PlatformApp> ApplicationHandler for WinitHost<'_, A> {
         #[cfg(feature = "render")]
         {
             let instance = wgpu::Instance::default();
+            self.instance = Some(instance.clone());
             match create_renderer(&instance, &window) {
                 Ok(renderer) => self.renderer = Some(renderer),
                 Err(error) => eprintln!("no se pudo inicializar el render: {error}"),
@@ -209,6 +271,11 @@ impl<A: PlatformApp> ApplicationHandler for WinitHost<'_, A> {
             WindowEvent::KeyboardInput { event, .. } => {
                 let key = map_key(event.physical_key);
                 let pressed = matches!(event.state, winit::event::ElementState::Pressed);
+                if pressed {
+                    self.pressed_keys.insert(key);
+                } else {
+                    self.pressed_keys.remove(&key);
+                }
                 self.app.on_key(key, pressed);
                 if pressed && key == Key::Escape {
                     event_loop.exit();
@@ -220,15 +287,39 @@ impl<A: PlatformApp> ApplicationHandler for WinitHost<'_, A> {
                     renderer.resize(size.width, size.height);
                 }
                 forward_resize(self.app, size.width, size.height);
+                // Con `ControlFlow::Wait` ningún frame llegará solo tras minimizar.
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 forward_cursor(self.app, position.x, position.y);
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                forward_mouse_button(self.app, button, matches!(state, ElementState::Pressed));
+                let pressed = matches!(state, ElementState::Pressed);
+                let code = map_mouse_button(button);
+                if pressed {
+                    self.pressed_buttons.insert(code);
+                } else {
+                    self.pressed_buttons.remove(&code);
+                }
+                forward_mouse_button(self.app, button, pressed);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 forward_scroll(self.app, delta);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.app.on_cursor_left();
+            }
+            WindowEvent::Focused(focused) => {
+                if focused {
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                } else {
+                    release_tracked(self.app, &mut self.pressed_keys, &mut self.pressed_buttons);
+                    self.app.on_cursor_left();
+                }
             }
             WindowEvent::RedrawRequested => {
                 if !self.app.on_frame() {
@@ -236,13 +327,37 @@ impl<A: PlatformApp> ApplicationHandler for WinitHost<'_, A> {
                     return;
                 }
                 #[cfg(feature = "render")]
+                let mut skipped = false;
+                #[cfg(feature = "render")]
+                let mut surface_lost = false;
+                #[cfg(feature = "render")]
                 if let Some(renderer) = &mut self.renderer {
                     self.app.on_render(renderer);
-                    if let Err(error) = renderer.render() {
-                        eprintln!("error al presentar el frame: {error}");
+                    match renderer.render() {
+                        Ok(RenderOutcome::Presented) => {}
+                        Ok(RenderOutcome::Skipped) => skipped = true,
+                        Err(RenderError::SurfaceLost) => surface_lost = true,
+                        Err(error) => eprintln!("error al presentar el frame: {error}"),
                     }
                 }
+                #[cfg(feature = "render")]
+                if surface_lost {
+                    self.recreate_surface();
+                }
+                #[cfg(feature = "render")]
+                event_loop.set_control_flow(if skipped {
+                    ControlFlow::Wait
+                } else {
+                    ControlFlow::Poll
+                });
+                #[cfg(not(feature = "render"))]
+                event_loop.set_control_flow(ControlFlow::Poll);
                 if let Some(window) = &self.window {
+                    #[cfg(feature = "render")]
+                    if !skipped {
+                        window.request_redraw();
+                    }
+                    #[cfg(not(feature = "render"))]
                     window.request_redraw();
                 }
             }
@@ -258,6 +373,10 @@ pub fn run(config: WindowConfig, app: &mut impl PlatformApp) -> Result<(), Event
         config,
         app,
         window: None,
+        pressed_keys: HashSet::new(),
+        pressed_buttons: HashSet::new(),
+        #[cfg(feature = "render")]
+        instance: None,
         #[cfg(feature = "render")]
         renderer: None,
     };
@@ -302,13 +421,18 @@ mod tests {
     #[derive(Default)]
     struct RecordingApp {
         resizes: Vec<(u32, u32)>,
+        keys: Vec<(Key, bool)>,
         buttons: Vec<(u32, bool)>,
         cursor: Vec<(f64, f64)>,
         scroll: Vec<(f32, f32, bool)>,
+        focus_lost: usize,
+        cursor_left: usize,
     }
 
     impl PlatformApp for RecordingApp {
-        fn on_key(&mut self, _key: Key, _pressed: bool) {}
+        fn on_key(&mut self, key: Key, pressed: bool) {
+            self.keys.push((key, pressed));
+        }
         fn on_resize(&mut self, width: u32, height: u32) {
             self.resizes.push((width, height));
         }
@@ -320,6 +444,12 @@ mod tests {
         }
         fn on_scroll(&mut self, x: f32, y: f32, pixels: bool) {
             self.scroll.push((x, y, pixels));
+        }
+        fn on_cursor_left(&mut self) {
+            self.cursor_left += 1;
+        }
+        fn on_focus_lost(&mut self) {
+            self.focus_lost += 1;
         }
         fn on_frame(&mut self) -> bool {
             true
@@ -356,5 +486,25 @@ mod tests {
         assert_eq!(app.buttons, [(1, true)]);
         assert_eq!(app.cursor, [(120.0, 240.0)]);
         assert_eq!(app.scroll, [(0.0, 3.0, false), (8.0, 9.0, true)]);
+    }
+
+    #[test]
+    fn losing_focus_releases_every_tracked_input() {
+        let mut app = RecordingApp::default();
+        let mut keys = HashSet::from([Key::W, Key::ArrowLeft]);
+        let mut buttons = HashSet::from([1, 3]);
+
+        release_tracked(&mut app, &mut keys, &mut buttons);
+        app.on_cursor_left();
+
+        assert!(keys.is_empty());
+        assert!(buttons.is_empty());
+        assert_eq!(app.keys.len(), 2);
+        assert!(app.keys.iter().all(|(_, pressed)| !pressed));
+        let mut released = app.buttons.clone();
+        released.sort_unstable();
+        assert_eq!(released, [(1, false), (3, false)]);
+        assert_eq!(app.focus_lost, 1);
+        assert_eq!(app.cursor_left, 1);
     }
 }

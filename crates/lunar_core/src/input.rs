@@ -1,4 +1,4 @@
-//! Estado de entrada independiente de la ventana (ADR-006).
+//! Estado de entrada independiente de la ventana (ADR-006, ADR-054).
 
 use std::collections::HashSet;
 
@@ -24,6 +24,9 @@ pub struct InputState {
     down: HashSet<Key>,
     just_pressed: HashSet<Key>,
     just_released: HashSet<Key>,
+    /// Cambia cuando aparece un flanco real; permite detectar eventos nuevos
+    /// aunque los flancos se conserven entre frames sin substeps (ADR-054).
+    edge_epoch: u64,
 }
 
 impl InputState {
@@ -31,6 +34,7 @@ impl InputState {
     pub fn press(&mut self, key: Key) {
         if self.down.insert(key) {
             self.just_pressed.insert(key);
+            self.edge_epoch = self.edge_epoch.wrapping_add(1);
         }
     }
 
@@ -38,6 +42,7 @@ impl InputState {
     pub fn release(&mut self, key: Key) {
         if self.down.remove(&key) {
             self.just_released.insert(key);
+            self.edge_epoch = self.edge_epoch.wrapping_add(1);
         }
     }
 
@@ -59,10 +64,21 @@ impl InputState {
         self.just_released.contains(&key)
     }
 
-    /// Borra los eventos transitorios al final del frame.
-    pub fn end_frame(&mut self) {
+    /// Generación de los flancos pendientes (ADR-054).
+    #[must_use]
+    pub const fn edge_epoch(&self) -> u64 {
+        self.edge_epoch
+    }
+
+    /// Borra los eventos transitorios sin alterar `edge_epoch`.
+    pub fn clear_edges(&mut self) {
         self.just_pressed.clear();
         self.just_released.clear();
+    }
+
+    /// Borra los eventos transitorios al final del frame.
+    pub fn end_frame(&mut self) {
+        self.clear_edges();
     }
 }
 
@@ -96,5 +112,18 @@ mod tests {
         assert!(input.was_pressed(Key::W));
         input.end_frame();
         assert!(!input.was_pressed(Key::W));
+    }
+
+    #[test]
+    fn edge_epoch_tracks_new_events_not_frame_boundaries() {
+        let mut input = InputState::default();
+        let initial = input.edge_epoch();
+        input.press(Key::W);
+        input.press(Key::W);
+        assert_eq!(input.edge_epoch(), initial + 1);
+        input.clear_edges();
+        assert_eq!(input.edge_epoch(), initial + 1);
+        input.release(Key::W);
+        assert_eq!(input.edge_epoch(), initial + 2);
     }
 }

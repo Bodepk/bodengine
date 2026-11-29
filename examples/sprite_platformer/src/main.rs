@@ -251,15 +251,7 @@ impl PlatformApp for Game {
         let mut draws = Vec::with_capacity(self.scene.entities.len());
 
         for entity in &self.scene.entities {
-            let Some(scene_asset) =
-                entity
-                    .components
-                    .iter()
-                    .find_map(|component| match component {
-                        Component::Image { asset } => Some(asset.as_str()),
-                        _ => None,
-                    })
-            else {
+            let Some(scene_asset) = scene_sprite_asset(entity) else {
                 continue;
             };
             let is_player = entity.id == self.player_entity;
@@ -305,6 +297,17 @@ impl PlatformApp for Game {
             renderer.clear_sprites();
         }
     }
+}
+
+/// Ruta de sprite de una entidad, tanto en escenas v1 migradas como en v2 nativas (ADR-054).
+fn scene_sprite_asset(entity: &lunar::scenes::SceneEntity) -> Option<&str> {
+    entity
+        .components
+        .iter()
+        .find_map(|component| match component {
+            Component::Image { asset } | Component::Sprite { asset, .. } => Some(asset.as_str()),
+            _ => None,
+        })
 }
 
 fn assets_dir() -> PathBuf {
@@ -405,5 +408,60 @@ fn main() {
     ) {
         eprintln!("error en la ventana: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lunar::scenes::{SceneEntity, SpriteMeta};
+
+    #[test]
+    fn native_v2_sprites_reach_the_render_queue() {
+        let mut scene = Scene::new();
+        let mut old = SceneEntity::new(1);
+        old.components.push(Component::Image {
+            asset: "sprites/old.png".to_owned(),
+        });
+        let mut current = SceneEntity::new(2);
+        current.components.push(Component::Sprite {
+            asset: "sprites/current.png".to_owned(),
+            meta: SpriteMeta::single_cell(),
+            animations: Vec::new(),
+        });
+        scene.entities.extend([old, current]);
+
+        let assets = scene
+            .entities
+            .iter()
+            .filter_map(scene_sprite_asset)
+            .collect::<Vec<_>>();
+        assert_eq!(assets, ["sprites/old.png", "sprites/current.png"]);
+    }
+
+    #[test]
+    fn migrated_v1_images_reach_the_render_queue() {
+        let json = r#"{
+            "version": 1,
+            "name": "smoke",
+            "entities": [{
+                "id": 1,
+                "name": "Fondo",
+                "components": [{ "kind": "image", "asset": "sprites/background_blue.png" }]
+            }]
+        }"#;
+        let scene = Scene::from_json(json).expect("escena v1 de prueba");
+        assert!(
+            scene.entities[0]
+                .components
+                .iter()
+                .any(|component| matches!(component, Component::Sprite { .. }))
+        );
+        let assets = scene
+            .entities
+            .iter()
+            .filter_map(scene_sprite_asset)
+            .collect::<Vec<_>>();
+        assert_eq!(assets, ["sprites/background_blue.png"]);
     }
 }

@@ -1,4 +1,4 @@
-//! Render sobre `wgpu` (ADR-009).
+//! Render sobre `wgpu` (ADR-009, ADR-054).
 //!
 //! La lógica de juego no depende de este crate. Aquí viven el dispositivo, la
 //! surface, la configuración y la validación de tamaños antes de tocar la GPU.
@@ -207,6 +207,7 @@ pub fn block_on<F: Future>(instance: &Instance, future: F) -> F::Output {
 /// Estado GPU de la ventana.
 pub struct Renderer<'surface> {
     surface: Surface<'surface>,
+    adapter: Adapter,
     device: Device,
     queue: Queue,
     config: SurfaceConfiguration,
@@ -267,6 +268,7 @@ impl<'surface> Renderer<'surface> {
 
         Ok(Self {
             surface,
+            adapter,
             device,
             queue,
             config,
@@ -530,6 +532,27 @@ impl<'surface> Renderer<'surface> {
             self.surface.configure(&self.device, &self.config);
             self.needs_reconfigure = false;
         }
+    }
+
+    /// Sustituye la surface perdida conservando dispositivo y recursos (ADR-054).
+    pub fn replace_surface(
+        &mut self,
+        surface: Surface<'surface>,
+        viewport: Option<Viewport>,
+    ) -> Result<(), RenderError> {
+        let size = viewport.unwrap_or(Viewport {
+            width: 1,
+            height: 1,
+        });
+        let config = surface
+            .get_default_config(&self.adapter, size.width, size.height)
+            .ok_or(RenderError::SurfaceConfig)?;
+        surface.configure(&self.device, &config);
+        self.surface = surface;
+        self.config = config;
+        self.viewport = ViewportState::new(viewport);
+        self.needs_reconfigure = false;
+        Ok(())
     }
 
     /// Limpia y presenta un frame, o lo omite sin panic.

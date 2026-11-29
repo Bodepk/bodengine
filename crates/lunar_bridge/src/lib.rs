@@ -40,6 +40,8 @@ pub struct Engine {
     manual_clock: ManualClock,
     system_clock: SystemClock,
     input_snapshot: InputState,
+    /// Generación ya entregada a C++; evita repetir flancos en frames sin ticks (ADR-054).
+    input_epoch: u64,
     mouse: MouseState,
     mouse_snapshot: MouseSnapshot,
     last_tick: Tick,
@@ -534,6 +536,17 @@ impl Engine {
         self.last_tick.alpha
     }
 
+    /// Copia el input para C++ una sola vez por flanco (ADR-054).
+    fn capture_input_snapshot(&mut self) {
+        let mut snapshot = self.inner.input().clone();
+        let epoch = snapshot.edge_epoch();
+        if epoch == self.input_epoch {
+            snapshot.clear_edges();
+        }
+        self.input_epoch = epoch;
+        self.input_snapshot = snapshot;
+    }
+
     /// Avanza el reloj inyectado y devuelve el resultado del frame.
     fn tick(&mut self, elapsed_ns: u64) -> ffi::FrameStats {
         let started = Instant::now();
@@ -549,7 +562,7 @@ impl Engine {
         }
         let captured = self.capture_input_frame(elapsed_ns);
         let elapsed = replay.map_or(elapsed_ns, |frame| frame.elapsed_ns);
-        self.input_snapshot = self.inner.input().clone();
+        self.capture_input_snapshot();
         self.mouse_snapshot = self.mouse.snapshot();
         self.mouse.end_frame();
         if self.replay_recording && replay.is_none() {
@@ -569,7 +582,7 @@ impl Engine {
         let delta = now.saturating_sub(self.last_elapsed_ns);
         self.last_elapsed_ns = now;
         let captured = self.capture_input_frame(delta);
-        self.input_snapshot = self.inner.input().clone();
+        self.capture_input_snapshot();
         self.mouse_snapshot = self.mouse.snapshot();
         self.mouse.end_frame();
         if self.replay_recording {
@@ -596,7 +609,8 @@ impl Engine {
         from_key_code(code).is_some_and(|key| self.inner.input().is_down(key))
     }
 
-    /// Consulta la pulsación del frame, preservada antes de `Engine::update`.
+    /// Consulta la pulsación pendiente, preservada antes de `Engine::update` y
+    /// entregada una sola vez por flanco (ADR-054).
     fn was_key_pressed(&self, code: u32) -> bool {
         from_key_code(code).is_some_and(|key| self.input_snapshot.was_pressed(key))
     }
@@ -628,6 +642,19 @@ impl Engine {
             self.mouse.cursor_y = y;
             self.mouse.cursor_valid = true;
         }
+    }
+
+    /// El cursor salió de la ventana o perdió el foco (ADR-054).
+    fn clear_cursor(&mut self) {
+        self.mouse.cursor_valid = false;
+    }
+
+    /// Descarta flancos que ya no puede consumir nadie (ADR-054).
+    fn clear_transient_input(&mut self) {
+        self.inner.input_mut().clear_edges();
+        self.input_snapshot.clear_edges();
+        self.mouse.end_frame();
+        self.mouse_snapshot = MouseSnapshot::default();
     }
 
     fn cursor_position(&self) -> ffi::CursorPoint {
@@ -1421,6 +1448,7 @@ fn new_with_config(config: CoreEngineConfig, assets_dir: PathBuf) -> Box<Engine>
         manual_clock: ManualClock::default(),
         system_clock: SystemClock::new(),
         input_snapshot: InputState::default(),
+        input_epoch: 0,
         mouse: MouseState::default(),
         mouse_snapshot: MouseSnapshot::default(),
         last_tick: empty_tick(),
@@ -1496,6 +1524,15 @@ impl PlatformApp for Host<'_> {
     fn on_cursor(&mut self, x: f64, y: f64) {
         self.engine.set_cursor(x, y);
         self.game.as_mut().on_cursor(x, y);
+    }
+
+    fn on_cursor_left(&mut self) {
+        self.engine.clear_cursor();
+    }
+
+    fn on_focus_lost(&mut self) {
+        self.engine.clear_transient_input();
+        self.engine.clear_cursor();
     }
 
     fn on_scroll(&mut self, x: f32, y: f32, pixels: bool) {
@@ -2076,6 +2113,42 @@ mod tests {
         let _stats = engine.tick_system();
         assert!(engine.was_key_pressed(2));
         engine.tick_system();
+        assert!(!engine.was_key_pressed(2));
+    }
+
+    #[test]
+    fn a_key_press_is_delivered_once_across_frames_without_ticks() {
+        let mut engine = new_game_engine(game_config());
+        engine.tick(0);
+        engine.press_key(2, true);
+
+        engine.tick(7_000_000);
+        assert_eq!(engine.last_tick.substeps, 0);
+        assert!(engine.was_key_pressed(2));
+
+        engine.tick(7_000_000);
+        assert_eq!(engine.last_tick.substeps, 0);
+        assert!(!engine.was_key_pressed(2));
+        assert!(engine.is_key_down(2));
+
+        engine.tick(4_000_000);
+        assert_eq!(engine.last_tick.substeps, 1);
+        assert!(!engine.was_key_pressed(2));
+    }
+
+    #[test]
+    fn focus_loss_invalidates_cursor_and_pending_edges() {
+        let mut engine = new_engine(config());
+        engine.set_cursor(1.0, 2.0);
+        engine.press_key(2, true);
+        engine.capture_input_snapshot();
+        assert!(engine.cursor_position().valid);
+        assert!(engine.was_key_pressed(2));
+
+        engine.clear_transient_input();
+        engine.clear_cursor();
+
+        assert!(!engine.cursor_position().valid);
         assert!(!engine.was_key_pressed(2));
     }
 

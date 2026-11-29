@@ -70,6 +70,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [051](ADR-051-entorno-cielo-cpu-viewport.md) | Entorno y cielo CPU del viewport 3D | Aceptada |
 | [052](ADR-052-primitivas-3d-rejilla.md) | Primitivas 3D de prueba y rejilla finita del suelo | Aceptada |
 | [053](ADR-053-depuracion-colisionadores-editor.md) | Depuración de colisionadores en los viewports del editor | Aceptada |
+| [054](ADR-054-contrato-entrada-foco-presentacion.md) | Contrato de flancos de entrada, foco y presentación del frame | Aceptada |
 
 ## Consecuencias
 

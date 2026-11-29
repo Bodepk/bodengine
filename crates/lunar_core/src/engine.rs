@@ -1,4 +1,4 @@
-//! Estado mínimo del motor y bucle de paso fijo (ADR-005).
+//! Estado mínimo del motor y bucle de paso fijo (ADR-005, ADR-054).
 
 use std::time::Duration;
 
@@ -54,6 +54,9 @@ impl Engine {
     }
 
     /// Procesa un frame usando el reloj inyectado.
+    ///
+    /// Los flancos de entrada se entregan al primer substep del frame y se
+    /// conservan si no hay substeps (ADR-054).
     pub fn update<C: Clock>(&mut self, clock: &C) -> Tick {
         let now = clock.elapsed();
         let tick = match &mut self.step {
@@ -68,12 +71,16 @@ impl Engine {
             }
         };
 
+        let mut first_substep = true;
         for _ in 0..tick.substeps {
             self.schedule.run(&mut self.world);
+            if first_substep {
+                self.input.clear_edges();
+                first_substep = false;
+            }
             self.tick_count += 1;
         }
         self.frame_count += 1;
-        self.input.end_frame();
         tick
     }
 
@@ -103,6 +110,7 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::clock::{FIXED_DT, MAX_SUBSTEPS, ManualClock};
+    use crate::input::Key;
     use lunar_ecs::Query;
 
     // El derive de bevy necesita el crate presente; es solo dev-dependency (ADR-002).
@@ -156,6 +164,40 @@ mod tests {
         let tick = engine.update(&clock);
         assert_eq!(tick.substeps, 0);
         assert_eq!(engine.tick_count, 0);
+    }
+
+    #[test]
+    fn input_edges_survive_frames_without_substeps() {
+        let mut engine = Engine::new(EngineConfig::new("test", 800, 600));
+        let mut clock = ManualClock::default();
+        engine.update(&clock);
+
+        engine.input_mut().press(Key::W);
+        clock.advance(Duration::from_millis(7));
+        let tick = engine.update(&clock);
+        assert_eq!(tick.substeps, 0);
+        assert!(engine.input().was_pressed(Key::W));
+
+        clock.advance(Duration::from_millis(10));
+        let tick = engine.update(&clock);
+        assert_eq!(tick.substeps, 1);
+        assert!(!engine.input().was_pressed(Key::W));
+        assert!(engine.input().is_down(Key::W));
+    }
+
+    #[test]
+    fn multiple_substeps_do_not_repeat_the_same_edge() {
+        let mut engine = Engine::new(EngineConfig::new("test", 800, 600));
+        let mut clock = ManualClock::default();
+        engine.update(&clock);
+
+        engine.input_mut().press(Key::W);
+        let epoch = engine.input().edge_epoch();
+        clock.advance(Duration::from_millis(34));
+        let tick = engine.update(&clock);
+        assert_eq!(tick.substeps, 2);
+        assert!(!engine.input().was_pressed(Key::W));
+        assert_eq!(engine.input().edge_epoch(), epoch);
     }
 
     #[test]

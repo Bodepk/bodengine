@@ -2,7 +2,7 @@
 
 Motor híbrido 2D/3D en construcción: núcleo Rust, API pública C++ mediante `cxx` y editor como crate opcional.
 
-> Estado actual: **H0 a H20 completados** y release `v0.2.0` disponible. El motor y sus hitos aprobados están implementados; además hay un editor GUI opcional con vista 2D, assets arrastrables y jerarquía reordenable (ADR-019/020), un plataformas 2D jugable con sprites (ADR-018), scripting C++ de primera clase con el plataformas portado a C++ (ADR-021), un SDK C++ instalable con `find_package` (ADR-022), input de ratón, scroll y conversión de viewport en C++ (ADR-023), audio desde C++ (ADR-024), servicios 3D en C++ (ADR-025), documentos de escena y recarga desde C++ (ADR-026), escenas v2 con sprites, animación y prefabs (ADR-027), diagnósticos con replay de input y hashes de estado (ADR-028) y la publicación `v0.2.0` (ADR-029). La Fase 2 del editor añadió timeline de sprites, propagación de prefabs, persistencia de vistas, historial de comandos etiquetado y validación de escena (E42–E46, ADR-042…046). Las decisiones quedan registradas en ADR.
+> Estado actual: **H0 a H21 completados** y release `v0.2.0` disponible. El motor y sus hitos aprobados están implementados; además hay un editor GUI opcional con vista 2D, assets arrastrables y jerarquía reordenable (ADR-019/020), un plataformas 2D jugable con sprites (ADR-018), scripting C++ de primera clase con el plataformas portado a C++ (ADR-021), un SDK C++ instalable con `find_package` (ADR-022), input de ratón, scroll y conversión de viewport en C++ (ADR-023), audio desde C++ (ADR-024), servicios 3D en C++ (ADR-025), documentos de escena y recarga desde C++ (ADR-026), escenas v2 con sprites, animación y prefabs (ADR-027), diagnósticos con replay de input y hashes de estado (ADR-028) y la publicación `v0.2.0` (ADR-029). La Fase 2 del editor añadió timeline de sprites, propagación de prefabs, persistencia de vistas, historial de comandos etiquetado y validación de escena (E42–E46, ADR-042…046). Las decisiones quedan registradas en ADR. El primer lote del informe técnico externo (ADR-054) corrige el contrato de flancos de entrada, el foco/cursor y el ciclo de presentación del frame.
 
 ## Principios
 
@@ -183,4 +183,4 @@ Los diagnósticos (ADR-028) añaden `FrameMetricsCpp` con coste de CPU/render y 
 | H20 | Publicación `v0.2.0` y Fase 2 del editor (E42–E46, ADR-042…046) | ✅ |
 | H21 | Fase 3 del editor: materiales, luces, entorno, primitivas y colisionadores (E47–E52, ADR-047…053) | ✅ |
 
-Las decisiones y sus consecuencias están en [`docs/adr`](docs/adr/ADR-000-index.md). El historial de versiones está en [`CHANGELOG.md`](CHANGELOG.md).
+Las decisiones y sus consecuencias están en [`docs/adr`](docs/adr/ADR-000-index.md). El historial de versiones está en [`CHANGELOG.md`](CHANGELOG.md). Los textos de licencia del workspace están en `LICENSE-MIT` y `LICENSE-APACHE`.

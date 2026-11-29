@@ -6,6 +6,8 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 
 ### Añadido
 
+- ADR-054: `InputState::edge_epoch()` y `clear_edges()` para distinguir flancos nuevos de pendientes, y callbacks aditivos `PlatformApp::on_cursor_left()` y `on_focus_lost()` sin cambios en la ABI `0.2.0`.
+- Textos completos `LICENSE-MIT` y `LICENSE-APACHE` en la raíz, acordes con la licencia declarada en `Cargo.toml` (B-01).
 - El editor gráfico pide confirmación antes de descartar cambios sin guardar al crear una escena nueva o abrir otra, con opciones de guardar, no guardar o cancelar.
 - «Guardar como» en la barra de herramientas y desplegable de escenas recientes (hasta ocho rutas), persistido como texto plano en el directorio de configuración del usuario sin dependencias nuevas.
 - Icono de la ventana y de la barra de tareas fijado en el repositorio para `lunar_editor_ui`, en lugar de depender del valor por defecto de eframe.
@@ -58,6 +60,10 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 
 ### Corregido
 
+- H-01: el plataformas en Rust dibuja tanto `Component::Image` de escenas v1 migradas como `Component::Sprite` nativas de v2, con tests de humo para ambas (antes la ventana quedaba vacía).
+- H-02: los flancos de input sobreviven a frames sin substeps y se consumen solo en el primer substep; la bridge los entrega una sola vez por generación (test de 7 ms incluido).
+- M-05: la plataforma pausa el bucle con `ControlFlow::Wait` cuando el frame se omite, reactiva el redraw al recuperar tamaño o foco y recrea la surface perdida conservando dispositivo y sprites.
+- M-06: al perder el foco se liberan teclas y botones registrados y se invalidan flancos y cursor; `CursorLeft` también invalida el cursor. Escape sigue cerrando el bucle y `Key` no se amplía en este lote.
 - La cabecera de cada clip de animación mantiene su estado abierto al renombrar el clip, usando un id estable en lugar del título dinámico.
 - Las entidades sin asset cargado vuelven a ser seleccionables y arrastrables en el lienzo, con un cuerpo de 1×1 unidades antes de escala.
 - El explorador de escenas ya no se queda atrapado en `examples`: parte de una ruta absoluta, «Subir» llega hasta la raíz y la vista «Equipo» lista las unidades disponibles.
