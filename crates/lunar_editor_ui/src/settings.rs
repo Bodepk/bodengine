@@ -47,6 +47,8 @@ pub(crate) struct EditorSettings {
     pub(crate) show_validation: bool,
     pub(crate) show_timeline: bool,
     pub(crate) show_environment: bool,
+    /// Ventana «Editor de UI» (E56, ADR-064).
+    pub(crate) show_ui_editor: bool,
 }
 
 impl Default for EditorSettings {
@@ -73,6 +75,7 @@ impl Default for EditorSettings {
             show_validation: false,
             show_timeline: false,
             show_environment: false,
+            show_ui_editor: false,
         }
     }
 }
@@ -109,7 +112,7 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
          camera_target_y={camera_target_y}\ncamera_target_z={camera_target_z}\n\
          show_log={show_log}\nshow_history={show_history}\n\
          show_validation={show_validation}\nshow_timeline={show_timeline}\n\
-         show_environment={show_environment}\n",
+         show_environment={show_environment}\nshow_ui_editor={show_ui_editor}\n",
         center_x = settings.center[0],
         center_y = settings.center[1],
         zoom = settings.zoom,
@@ -132,6 +135,7 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         show_validation = settings.show_validation,
         show_timeline = settings.show_timeline,
         show_environment = settings.show_environment,
+        show_ui_editor = settings.show_ui_editor,
     )
 }
 
@@ -266,6 +270,7 @@ pub(crate) fn decode(contents: &str) -> EditorSettings {
             "show_environment" => {
                 settings.show_environment = boolean(value, settings.show_environment)
             }
+            "show_ui_editor" => settings.show_ui_editor = boolean(value, settings.show_ui_editor),
             _ => {}
         }
     }
@@ -435,6 +440,7 @@ mod tests {
             show_validation: false,
             show_timeline: true,
             show_environment: false,
+            show_ui_editor: true,
             ..EditorSettings::default()
         };
         assert_eq!(decode(&encode(&settings)), settings);

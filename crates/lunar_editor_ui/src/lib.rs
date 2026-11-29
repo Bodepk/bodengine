@@ -36,6 +36,7 @@ mod shortcuts;
 mod status;
 mod timeline;
 mod tools;
+mod ui;
 mod validation;
 mod view3d;
 mod viewport_bar;

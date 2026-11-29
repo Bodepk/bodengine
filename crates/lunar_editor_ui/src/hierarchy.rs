@@ -102,6 +102,10 @@ pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
                 app.show_timeline = !app.show_timeline;
                 ui.close();
             }
+            if ui.button("Editor de UI").clicked() {
+                app.show_ui_editor = !app.show_ui_editor;
+                ui.close();
+            }
         });
         ui.separator();
         crate::canvas::view_mode_switch(app, ui);

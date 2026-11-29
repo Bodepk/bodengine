@@ -22,6 +22,7 @@ use crate::play::{PlayState, dynamic_ids, floor_y, step_vertical};
 use crate::recent;
 use crate::status::{ConsoleFilter, LogEntry};
 use crate::tools::{EntityTemplate, TransformMode, TransformSpace};
+use crate::ui::UiDocument;
 use crate::view3d::{Camera3D, Drag3D, ViewMode};
 use crate::{hierarchy, inspector};
 
@@ -141,8 +142,17 @@ pub(crate) struct EditorApp {
     environment_undo: Vec<Environment>,
     environment_redo: Vec<Environment>,
     environment_stamp: u64,
+    /// Documento de UI del juego y su historial paralelo (E56, ADR-064).
+    pub(crate) ui_document: UiDocument,
+    ui_undo: Vec<UiDocument>,
+    ui_redo: Vec<UiDocument>,
+    ui_map_stamp: u64,
+    /// Widget seleccionado en la ventana de UI; no se persiste.
+    pub(crate) ui_selected_guid: Option<String>,
     /// Ventana de entorno; solo se persiste si está abierta (E54).
     pub(crate) show_environment: bool,
+    /// Ventana del editor de UI; solo se persiste si está abierta (E56).
+    pub(crate) show_ui_editor: bool,
     /// Panel central y cámara orbital, restaurados al iniciar (E54, ADR-061).
     pub(crate) view_mode: ViewMode,
     /// Ayuda contextual de la barra del viewport (ADR-063); no se persiste.
@@ -156,7 +166,7 @@ pub(crate) struct EditorApp {
     pub(crate) inspector_width: f32,
     pub(crate) console_height: f32,
     /// Última combinación escrita en `settings.txt` (E54, ADR-061).
-    persisted_windows: [bool; 5],
+    pub(crate) persisted_windows: [bool; 6],
     pub(crate) view3d_drag: Drag3D,
     pub(crate) view_center: [f32; 2],
     pub(crate) zoom: f32,
@@ -279,7 +289,13 @@ impl EditorApp {
             environment_undo: Vec::new(),
             environment_redo: Vec::new(),
             environment_stamp: 0,
+            ui_document: UiDocument::default(),
+            ui_undo: Vec::new(),
+            ui_redo: Vec::new(),
+            ui_map_stamp: 0,
+            ui_selected_guid: None,
             show_environment: settings.show_environment,
+            show_ui_editor: settings.show_ui_editor,
             view_mode: settings.view_mode,
             viewport_hint: crate::viewport_bar::ViewportHint::default(),
             shading_mode: settings.shading_mode,
@@ -294,6 +310,7 @@ impl EditorApp {
                 settings.show_validation,
                 settings.show_timeline,
                 settings.show_environment,
+                settings.show_ui_editor,
             ],
             view3d_drag: Drag3D::default(),
             view_center: settings.center,
@@ -321,6 +338,7 @@ impl EditorApp {
         app.load_materials();
         app.load_lights();
         app.load_environment();
+        app.load_ui();
         app
     }
 
@@ -648,6 +666,67 @@ impl EditorApp {
         self.set_status(format!("Entorno actualizado · {}", next.mode.label()));
     }
 
+    /// Ruta del sidecar de UI junto a la escena actual (E56, ADR-064).
+    pub(crate) fn ui_map_path(&self) -> PathBuf {
+        Self::sidecar_path(&self.path, crate::ui::MAP_FILE)
+    }
+
+    /// Lee `ui.map.txt` sin mutar la escena y reporta las líneas omitidas.
+    pub(crate) fn load_ui(&mut self) {
+        let path = self.ui_map_path();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let document = UiDocument::decode(&text);
+        for warning in &document.warnings {
+            self.set_status_level(crate::status::Level::Warn, warning.clone());
+        }
+        self.ui_document = document;
+        self.ui_selected_guid = None;
+        self.ui_map_stamp = crate::import_options::stamp(&path);
+        self.ui_undo.clear();
+        self.ui_redo.clear();
+    }
+
+    fn write_ui_for(&mut self, path: &Path) -> Result<(), String> {
+        let sidecar = Self::sidecar_path(path, crate::ui::MAP_FILE);
+        match crate::scripts::atomic_write(&sidecar, &self.ui_document.encode()) {
+            Ok(()) => {
+                self.ui_map_stamp = crate::import_options::stamp(&sidecar);
+                Ok(())
+            }
+            Err(error) => Err(format!("No se pudo guardar {}: {error}", sidecar.display())),
+        }
+    }
+
+    /// Restaura el sidecar desde el historial junto con la escena.
+    fn restore_ui(&mut self, snapshot: UiDocument) {
+        self.ui_document = snapshot;
+        if let Err(error) = self.write_ui_for(&self.path.clone()) {
+            self.set_status_level(crate::status::Level::Error, error);
+        }
+    }
+
+    /// Aplica una edición de UI con un único comando de historial (ADR-064).
+    pub(crate) fn commit_ui(&mut self, next: UiDocument) {
+        if !self.ensure_editable() || self.ui_document == next {
+            return;
+        }
+        let previous = self.ui_document.clone();
+        if self.try_apply(EditorCommand::UiEdit).is_err() {
+            return;
+        }
+        self.ui_undo.push(previous);
+        self.ui_redo.clear();
+        self.ui_document = next;
+        if let Err(error) = self.write_ui_for(&self.path.clone()) {
+            self.set_status_level(crate::status::Level::Error, error);
+            return;
+        }
+        self.set_status(format!(
+            "UI actualizada · {} widget(s)",
+            self.ui_document.widgets.len()
+        ));
+    }
+
     fn load_script_diagnostics(&mut self) {
         let path = self.script_diagnostics_path();
         self.script_diag_stamp = crate::import_options::stamp(&path);
@@ -666,6 +745,7 @@ impl EditorApp {
             &self.guid_index,
             &self.script_map,
             &text,
+            &self.ui_document,
         );
         self.set_status(format!(
             "Validación: {} problema(s)",
@@ -726,6 +806,12 @@ impl EditorApp {
         if stamp != 0 && stamp != self.environment_stamp && !self.document.is_dirty() {
             self.load_environment();
             self.set_status("Entorno recargado desde disco");
+        }
+        let ui_path = self.ui_map_path();
+        let stamp = crate::import_options::stamp(&ui_path);
+        if stamp != 0 && stamp != self.ui_map_stamp && !self.document.is_dirty() {
+            self.load_ui();
+            self.set_status("UI recargada desde disco");
         }
     }
 
@@ -855,6 +941,7 @@ impl EditorApp {
             show_validation: self.show_validation,
             show_timeline: self.show_timeline,
             show_environment: self.show_environment,
+            show_ui_editor: self.show_ui_editor,
         }
     }
 
@@ -891,6 +978,7 @@ impl EditorApp {
             self.show_validation,
             self.show_timeline,
             self.show_environment,
+            self.show_ui_editor,
         ];
         let changed = current != self.persisted_windows;
         self.persisted_windows = current;
@@ -927,6 +1015,12 @@ impl EditorApp {
                 self.environment_redo.push(current);
                 self.restore_environment(previous);
             }
+            if let Some(previous) = self.ui_undo.pop() {
+                let current = self.ui_document.clone();
+                self.ui_redo.push(current);
+                self.restore_ui(previous);
+                self.ui_selected_guid = None;
+            }
             self.revision += 1;
             self.set_status("");
         } else {
@@ -957,6 +1051,12 @@ impl EditorApp {
                 let current = self.environment;
                 self.environment_undo.push(current);
                 self.restore_environment(next);
+            }
+            if let Some(next) = self.ui_redo.pop() {
+                let current = self.ui_document.clone();
+                self.ui_undo.push(current);
+                self.restore_ui(next);
+                self.ui_selected_guid = None;
             }
             self.revision += 1;
             self.set_status("");
@@ -1030,6 +1130,7 @@ impl EditorApp {
                 self.load_materials();
                 self.load_lights();
                 self.load_environment();
+                self.load_ui();
                 self.refresh_guids();
                 let (rewritten, broken) = self.rewrite_asset_paths();
                 let suffix = Self::describe_guid_changes(rewritten, &broken);
@@ -1108,6 +1209,7 @@ impl EditorApp {
                     .and_then(|()| self.write_materials_for(&path))
                     .and_then(|()| self.write_lights_for(&path))
                     .and_then(|()| self.write_environment_for(&path))
+                    .and_then(|()| self.write_ui_for(&path))
                 {
                     Ok(()) => {
                         self.set_status(format!("Guardada {path:?}{suffix}"));
@@ -1177,6 +1279,7 @@ impl EditorApp {
                 self.load_materials();
                 self.load_lights();
                 self.load_environment();
+                self.load_ui();
                 self.refresh_guids();
                 let (rewritten, broken) = self.rewrite_asset_paths();
                 let suffix = Self::describe_guid_changes(rewritten, &broken);
@@ -1228,6 +1331,11 @@ impl EditorApp {
         self.material_undo.clear();
         self.material_redo.clear();
         self.material_map_stamp = 0;
+        self.ui_document = UiDocument::default();
+        self.ui_undo.clear();
+        self.ui_redo.clear();
+        self.ui_map_stamp = 0;
+        self.ui_selected_guid = None;
         self.selection_anchor = None;
         self.preview.clear();
         self.drag = CanvasDrag::None;
@@ -2063,6 +2171,13 @@ impl EditorApp {
                 .show(&ctx, |ui| crate::environment::environment_ui(self, ui));
             self.show_environment = environment_open;
         }
+        let mut ui_editor_open = self.show_ui_editor;
+        if ui_editor_open {
+            egui::Window::new("Editor de UI")
+                .open(&mut ui_editor_open)
+                .show(&ctx, |ui| crate::ui::ui_editor_ui(self, ui));
+            self.show_ui_editor = ui_editor_open;
+        }
         if sizes_changed || self.sync_window_flags() {
             self.save_settings();
         }
@@ -2150,6 +2265,43 @@ mod tests {
 
         app.redo();
         assert_eq!(app.light_map.get(1), Some(&Light::default()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ui_edits_are_undoable_and_written_to_sidecar() {
+        use crate::ui::{UiDocument, UiKind};
+
+        let ctx = Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let root = std::env::temp_dir().join(format!("lunar_ui_app_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let _ = std::fs::remove_file(root.join(crate::ui::MAP_FILE));
+        app.path = root.join("scene.json");
+        app.document = EditorDocument::new();
+        app.ui_document = UiDocument::default();
+        app.ui_undo.clear();
+        app.ui_redo.clear();
+        app.ui_map_stamp = 0;
+        let history = app.document.undo_len();
+
+        let mut next = app.ui_document.clone();
+        next.add(UiKind::Text);
+        app.commit_ui(next);
+        assert_eq!(app.ui_document.widgets.len(), 1);
+        assert_eq!(app.document.undo_len(), history + 1);
+        assert_eq!(EditorCommand::UiEdit.label(), "Editar UI");
+        let sidecar = std::fs::read_to_string(app.ui_map_path()).expect("sidecar");
+        assert!(sidecar.starts_with("canvas="), "{sidecar}");
+        assert!(sidecar.contains("=text;"), "{sidecar}");
+
+        app.undo();
+        assert!(app.ui_document.widgets.is_empty());
+        let sidecar = std::fs::read_to_string(app.ui_map_path()).expect("sidecar");
+        assert!(!sidecar.contains("=text;"), "{sidecar}");
+
+        app.redo();
+        assert_eq!(app.ui_document.widgets.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3314,6 +3466,7 @@ mod tests {
         app.show_validation = false;
         app.show_timeline = true;
         app.show_environment = false;
+        app.show_ui_editor = true;
 
         let settings = app.editor_settings();
         assert_eq!(settings.view_mode, ViewMode::TwoD);
@@ -3322,7 +3475,7 @@ mod tests {
         assert_eq!(settings.assets_width, 210.0);
         assert_eq!(settings.inspector_width, 350.0);
         assert_eq!(settings.console_height, 200.0);
-        assert!(settings.show_log && settings.show_timeline);
+        assert!(settings.show_log && settings.show_timeline && settings.show_ui_editor);
         assert!(!settings.show_history && !settings.show_validation);
     }
 
@@ -3346,15 +3499,19 @@ mod tests {
     fn opening_a_window_before_draw_is_persisted() {
         let ctx = Context::default();
         let mut app = EditorApp::new(None, &ctx);
-        app.persisted_windows = [false; 5];
+        app.persisted_windows = [false; 6];
         app.show_log = false;
         app.show_history = false;
         app.show_validation = false;
         app.show_timeline = true;
         app.show_environment = false;
+        app.show_ui_editor = false;
 
         assert!(app.sync_window_flags());
-        assert_eq!(app.persisted_windows, [false, false, false, true, false]);
+        assert_eq!(
+            app.persisted_windows,
+            [false, false, false, true, false, false]
+        );
         assert!(app.editor_settings().show_timeline);
         assert!(!app.sync_window_flags());
 

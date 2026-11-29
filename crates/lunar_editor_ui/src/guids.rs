@@ -75,6 +75,12 @@ impl GuidIndex {
         self.by_guid.get(guid).map(String::as_str)
     }
 
+    /// Verdadero cuando el GUID pertenece a un asset indexado.
+    #[must_use]
+    pub(crate) fn has_guid(&self, guid: &str) -> bool {
+        self.by_guid.contains_key(guid)
+    }
+
     /// Alias registrado para una ruta antigua.
     #[cfg(test)]
     #[must_use]

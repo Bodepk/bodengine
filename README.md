@@ -112,6 +112,8 @@ E55 (ADR-062) hace accionable la ventana de **Validación de escena**: cada prob
 
 ADR-063 mantiene las etiquetas originales de los botones en ambos viewports y mueve solo las frases de guía a un panel de la esquina superior derecha: aparece mientras el cursor está sobre el control (o sobre `?`) y desaparece al retirarlo, sin persistirse. Los controles de Play son compartidos por 2D y 3D, con el mismo estado y los mismos atajos; ni el esquema v2, ni `settings.txt`, ni la bridge C++ cambian.
 
+E56 (ADR-064) añade la ventana **Editor de UI**, que abre desde `Ver` y guarda los widgets del juego en `ui.map.txt` junto a la escena: paneles, texto, botones e imágenes con posición, tamaño, ancla, color, orden y GUID de asset. Los GUID de los widgets son opacos y no se mezclan con `guid_index.txt`; las imágenes sí resuelven GUID de assets movidos. Cada cambio usa `EditorCommand::UiEdit`, se guarda de forma atómica con la escena y se restaura con undo/redo; los problemas del sidecar aparecen con categoría `UI` en la validación y la visibilidad de la ventana se conserva en `settings.txt`. La vista previa es solo edición en `egui`: no hay componentes de UI en el esquema v2, símbolos nuevos en la bridge ni consumo en runtime, que queda para otra ADR.
+
 La versión canónica de ese plataformas es la de **C++** (ADR-021): `examples/cpp_platformer` enlaza la staticlib de `lunar_bridge`, hereda de la clase `Game` y concentra en C++ todo el estado, el input, la animación, el AABB de manzanas/meta y la cámara. Rust conserva la ventana, el reloj de 60 Hz, Rapier, la decodificación PNG, el parseo JSON y `Renderer`: C++ solo emite órdenes `SpriteDrawCpp`, sin ver `wgpu`. El ejecutable Rust `sprite_platformer` se mantiene como banco de pruebas de la API Rust.
 
 ```bash
@@ -190,6 +192,6 @@ Los diagnósticos (ADR-028) añaden `FrameMetricsCpp` con coste de CPU/render y 
 | H19 | Diagnósticos, replay de input y hashes de estado (ADR-028) | ✅ |
 | H20 | Publicación `v0.2.0` y Fase 2 del editor (E42–E46, ADR-042…046) | ✅ |
 | H21 | Fase 3 del editor: materiales, luces, entorno, primitivas y colisionadores (E47–E52, ADR-047…053) | ✅ |
-| H22 | Fase 4 del editor: E53/E54/E55 completados (ADR-059/060/061/062); restan E56–E57 | 🔄 |
+| H22 | Fase 4 del editor: E53/E54/E55/E56 completados (ADR-059/060/061/062/063/064); resta E57 | 🔄 |
 
 Las decisiones y sus consecuencias están en [`docs/adr`](docs/adr/ADR-000-index.md). El historial de versiones está en [`CHANGELOG.md`](CHANGELOG.md). Los textos de licencia del workspace están en `LICENSE-MIT` y `LICENSE-APACHE`.

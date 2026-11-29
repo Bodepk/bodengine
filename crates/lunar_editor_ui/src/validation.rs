@@ -16,6 +16,7 @@ use crate::app::EditorApp;
 use crate::assets::AssetEntry;
 use crate::guids::GuidIndex;
 use crate::scripts::ScriptMap;
+use crate::ui::UiDocument;
 
 /// Severidad de un problema detectado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,16 +43,18 @@ pub(crate) enum IssueCategory {
     Asset,
     Sprite,
     Script,
+    Ui,
 }
 
 impl IssueCategory {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Scene,
         Self::Entity,
         Self::Prefab,
         Self::Asset,
         Self::Sprite,
         Self::Script,
+        Self::Ui,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -62,6 +65,7 @@ impl IssueCategory {
             Self::Asset => "Asset",
             Self::Sprite => "Sprite",
             Self::Script => "Script",
+            Self::Ui => "UI",
         }
     }
 }
@@ -77,7 +81,11 @@ pub(crate) struct Issue {
 }
 
 impl Issue {
-    fn warn(category: IssueCategory, entity: Option<u64>, message: impl Into<String>) -> Self {
+    pub(crate) fn warn(
+        category: IssueCategory,
+        entity: Option<u64>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             severity: Severity::Warn,
             category,
@@ -86,7 +94,11 @@ impl Issue {
         }
     }
 
-    fn error(category: IssueCategory, entity: Option<u64>, message: impl Into<String>) -> Self {
+    pub(crate) fn error(
+        category: IssueCategory,
+        entity: Option<u64>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             severity: Severity::Error,
             category,
@@ -124,6 +136,7 @@ pub(crate) fn validate(
     guids: &GuidIndex,
     scripts: &ScriptMap,
     diagnostics_text: &str,
+    ui: &UiDocument,
 ) -> Vec<Issue> {
     let mut issues = Vec::new();
 
@@ -233,6 +246,7 @@ pub(crate) fn validate(
             format!("Scripts: {diagnostic}"),
         ));
     }
+    issues.extend(ui.issues(guids));
 
     issues
 }
@@ -416,6 +430,7 @@ pub(crate) fn validation_ui(app: &mut EditorApp, ui: &mut Ui) {
 mod tests {
     use super::*;
     use crate::scripts::Binding;
+    use crate::ui::UiDocument;
     use lunar_scenes::{AnimationClip, BodyType, SceneEntity, Shape2D, Shape3D, SpriteMeta};
     use std::collections::HashMap;
 
@@ -448,10 +463,28 @@ mod tests {
                 &entries,
                 &GuidIndex::default(),
                 &ScriptMap::default(),
-                ""
+                "",
+                &UiDocument::default(),
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn ui_warnings_reach_the_validation_report() {
+        let document = UiDocument::decode("campo_sin_igual\n");
+        let issues = validate(
+            &Scene::new(),
+            &[],
+            &GuidIndex::default(),
+            &ScriptMap::default(),
+            "",
+            &document,
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].category, IssueCategory::Ui);
+        assert_eq!(issues[0].entity, None);
+        assert!(issues[0].message.contains("ui.map.txt"));
     }
 
     #[test]
@@ -490,6 +523,7 @@ mod tests {
             &GuidIndex::default(),
             &scripts,
             "1=Patrol;target=999\n",
+            &UiDocument::default(),
         );
 
         assert!(
@@ -555,6 +589,7 @@ mod tests {
             &GuidIndex::default(),
             &ScriptMap::default(),
             "",
+            &UiDocument::default(),
         );
         assert_eq!(issues.len(), 2);
         assert!(issues.iter().all(|issue| issue.severity == Severity::Error));
@@ -587,11 +622,31 @@ mod tests {
             kind: crate::assets::AssetKind::Image,
         }];
 
-        assert!(validate(&scene, &entries, &guids, &ScriptMap::default(), "").is_empty());
+        assert!(
+            validate(
+                &scene,
+                &entries,
+                &guids,
+                &ScriptMap::default(),
+                "",
+                &UiDocument::default(),
+            )
+            .is_empty()
+        );
         if let Component::Image { asset } = &mut scene.entities[0].components[0] {
             *asset = guid;
         }
-        assert!(validate(&scene, &entries, &guids, &ScriptMap::default(), "").is_empty());
+        assert!(
+            validate(
+                &scene,
+                &entries,
+                &guids,
+                &ScriptMap::default(),
+                "",
+                &UiDocument::default(),
+            )
+            .is_empty()
+        );
     }
 
     #[test]

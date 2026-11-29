@@ -16,7 +16,7 @@ Sigue sin autorización el render GPU del editor: ADR-048 exige una ADR nueva y 
   - **E53**: timeline de animación editable (ADR-060).
   - **E54**: persistencia de layout y estado de vista (ventanas, tamaños de panel, vista 2D/3D y cámara 3D).
   - **E55**: validación accionable (filtros y exportación del informe, sin auto-reparación silenciosa).
-  - **E56**: editor de UI del juego como datos editor-owned, con sidecar y GUID; el consumo en runtime exigirá otra ADR.
+  - **E56**: editor de UI del juego como datos editor-owned, con sidecar y GUID; el consumo en runtime exigirá otra ADR. Se concreta en [ADR-064](ADR-064-editor-ui-editor-owned.md).
   - **E57**: evolución del Play actual (`play.rs`) hacia una vista previa conectada a la bridge, sin GPU ni hilos nuevos.
 - Toda mutación de escena sigue pasando por `EditorDocument::apply` o `EditorApp::apply`, con validación y undo/redo. Los sidecars siguen el patrón de marcadores de historial ya usado por materiales, luces y entorno.
 - El stack de la GUI no cambia: solo `egui`/`eframe` 0.37 sobre `winit`, sin `rfd`, `glow`, `lunar_render` ni dependencias nuevas. La ABI C++ `0.2.0` (`ExactVersion`) y el esquema v2 no se tocan sin ADR específica.

@@ -133,6 +133,8 @@ pub enum EditorCommand {
     LightEdit,
     /// Marca un cambio en el sidecar de entorno del editor (E50). No toca la escena.
     EnvironmentEdit,
+    /// Marca un cambio en `ui.map.txt` del editor (E56). No toca la escena.
+    UiEdit,
 }
 
 impl EditorCommand {
@@ -163,6 +165,7 @@ impl EditorCommand {
             Self::MaterialEdit => "Editar material",
             Self::LightEdit => "Editar luz",
             Self::EnvironmentEdit => "Editar entorno",
+            Self::UiEdit => "Editar UI",
         }
     }
 }
@@ -671,6 +674,7 @@ fn mutate(
         EditorCommand::MaterialEdit => {}
         EditorCommand::LightEdit => {}
         EditorCommand::EnvironmentEdit => {}
+        EditorCommand::UiEdit => {}
     }
     Ok(())
 }
@@ -800,6 +804,23 @@ mod tests {
             .apply(EditorCommand::EnvironmentEdit)
             .expect("environment edit");
         assert_eq!(EditorCommand::EnvironmentEdit.label(), "Editar entorno");
+        assert_eq!(document.scene(), &before);
+        assert_eq!(document.undo_len(), 1);
+        assert!(document.is_dirty());
+
+        assert!(document.undo());
+        assert_eq!(document.undo_len(), 0);
+        assert!(document.redo());
+        assert_eq!(document.scene(), &before);
+    }
+
+    #[test]
+    fn ui_edit_marks_history_without_touching_the_scene() {
+        let mut document = EditorDocument::new();
+        let before = document.scene().clone();
+
+        document.apply(EditorCommand::UiEdit).expect("UI edit");
+        assert_eq!(EditorCommand::UiEdit.label(), "Editar UI");
         assert_eq!(document.scene(), &before);
         assert_eq!(document.undo_len(), 1);
         assert!(document.is_dirty());
