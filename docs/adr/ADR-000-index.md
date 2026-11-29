@@ -58,7 +58,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [039](ADR-039-consola-comandos-editor.md) | Consola de comandos del editor | Aceptada |
 | [040](ADR-040-scripts-map-diagnosticos.md) | Formato de scripts.map.txt y diagnósticos | Aceptada |
 | [041](ADR-041-snap-rotacion-escala.md) | Snap de rotación y escala en el editor | Aceptada |
-| [042](ADR-042-timeline-animaciones.md) | Timeline de animaciones en el editor | Aceptada |
+| [042](ADR-042-timeline-animaciones.md) | Timeline de animaciones en el editor | Supersedida por ADR-060 en edición/scrub |
 | [043](ADR-043-propagar-prefabs.md) | Propagar cambios de prefab a instancias | Aceptada |
 | [044](ADR-044-persistencia-vistas-editor.md) | Persistencia del sombreado 3D y de la vista de assets | Aceptada |
 | [045](ADR-045-historial-editor.md) | Historial de undo/redo con etiquetas | Aceptada |
@@ -75,6 +75,8 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [056](ADR-056-recursos-ecs-y-tiempo.md) | Recursos ECS y tiempo para sistemas del motor | Aceptada |
 | [057](ADR-057-api-fisica-y-guardado-editor.md) | API de física completa y guardado atómico del editor | Aceptada |
 | [058](ADR-058-cierre-informe-tecnico.md) | Ciclo de vida de sprites, límites GPU y cierre del informe técnico | Aceptada |
+| [059](ADR-059-fase-4-alcance.md) | Fase 4 del editor: alcance y límites | Aceptada |
+| [060](ADR-060-timeline-editable.md) | Timeline de animación editable | Aceptada |
 
 ## Consecuencias
 

@@ -1,20 +1,24 @@
-//! Timeline de clips de sprites del editor (E42, ADR-042).
+//! Timeline de clips de sprites del editor (E42, ADR-042; edición en ADR-060).
 //!
 //! La selección del fotograma es pura: recibe un clip y un tiempo, y no toca la
-//! escena ni el reloj del runtime. La GUI solo muestra y mueve el estado en
-//! memoria de [`TimelineState`].
+//! escena ni el reloj del runtime. La GUI muestra y edita el estado en memoria
+//! de [`TimelineState`], pero toda escritura en la escena pasa por
+//! `EditorApp::apply` y su historial.
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use lunar_scenes::{AnimationClip, Scene, SpriteMeta};
+use lunar_editor::EditorCommand;
+use lunar_scenes::{AnimationClip, Component, Scene, SpriteMeta};
 
 use crate::app::EditorApp;
 
-/// Estado de reproducción de la ventana de timeline. No se persiste.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Estado de la ventana de timeline. No se persiste (ADR-042).
+#[derive(Debug, Clone)]
 pub(crate) struct TimelineState {
     pub(crate) clip: usize,
     pub(crate) elapsed: f32,
     pub(crate) playing: bool,
+    /// Texto del nombre mientras se edita; se consume al perder el foco.
+    pub(crate) draft_name: String,
 }
 
 impl Default for TimelineState {
@@ -23,6 +27,7 @@ impl Default for TimelineState {
             clip: 0,
             elapsed: 0.0,
             playing: false,
+            draft_name: String::new(),
         }
     }
 }
@@ -85,59 +90,293 @@ pub(crate) fn valid_clip(clip: &AnimationClip, meta: SpriteMeta) -> bool {
     meta.frame_count() > 0 && clip.frames.iter().all(|frame| *frame < meta.frame_count())
 }
 
-/// Clips de la entidad seleccionada, si tiene un `Sprite` con animaciones.
+/// Sprite de la entidad seleccionada, con el índice de su componente (ADR-060).
 #[must_use]
-pub(crate) fn selected_clips(scene: &Scene, id: u64) -> Option<(SpriteMeta, Vec<AnimationClip>)> {
+pub(crate) fn selected_sprite(
+    scene: &Scene,
+    id: u64,
+) -> Option<(usize, SpriteMeta, Vec<AnimationClip>)> {
     let entity = scene.entities.iter().find(|entity| entity.id == id)?;
     entity
         .components
         .iter()
-        .find_map(|component| match component {
-            lunar_scenes::Component::Sprite {
+        .enumerate()
+        .find_map(|(index, component)| match component {
+            Component::Sprite {
                 meta, animations, ..
-            } if !animations.is_empty() => Some((*meta, animations.clone())),
+            } => Some((index, *meta, animations.clone())),
             _ => None,
         })
 }
 
-/// Dibuja la ventana de timeline y actualiza solo el estado de la vista.
+/// Clips de la entidad seleccionada. Un sprite sin clips también cuenta, para
+/// poder crear el primero desde la timeline (ADR-060).
+#[must_use]
+pub(crate) fn selected_clips(scene: &Scene, id: u64) -> Option<(SpriteMeta, Vec<AnimationClip>)> {
+    selected_sprite(scene, id).map(|(_, meta, animations)| (meta, animations))
+}
+
+/// Clip inicial con nombre único y valores válidos para el esquema v2.
+#[must_use]
+pub(crate) fn new_clip(meta: SpriteMeta, animations: &[AnimationClip]) -> AnimationClip {
+    let mut ordinal = animations.len() + 1;
+    let name = loop {
+        let candidate = format!("clip {ordinal}");
+        if animations.iter().all(|clip| clip.name != candidate) {
+            break candidate;
+        }
+        ordinal += 1;
+    };
+    let fps = if meta.fps.is_finite() && meta.fps > 0.0 {
+        meta.fps
+    } else {
+        8.0
+    };
+    AnimationClip {
+        name,
+        frames: vec![0],
+        fps,
+        looping: true,
+    }
+}
+
+/// Sustituye un clip conservando el orden de los demás.
+#[must_use]
+pub(crate) fn replace_clip(
+    animations: &[AnimationClip],
+    index: usize,
+    clip: AnimationClip,
+) -> Vec<AnimationClip> {
+    let mut next = animations.to_vec();
+    if let Some(slot) = next.get_mut(index) {
+        *slot = clip;
+    }
+    next
+}
+
+/// Alterna una celda en el clip. Nunca devuelve un clip sin fotogramas.
+#[must_use]
+pub(crate) fn toggle_frame(clip: &AnimationClip, cell: u32) -> Option<AnimationClip> {
+    let mut next = clip.clone();
+    if let Some(position) = next.frames.iter().position(|frame| *frame == cell) {
+        if next.frames.len() == 1 {
+            return None;
+        }
+        next.frames.remove(position);
+    } else {
+        next.frames.push(cell);
+    }
+    Some(next)
+}
+
+/// Instante en el que empieza una celda dentro del clip, si aparece en él.
+#[must_use]
+pub(crate) fn elapsed_for_cell(clip: &AnimationClip, cell: u32) -> Option<f32> {
+    if !clip.fps.is_finite() || clip.fps <= 0.0 {
+        return None;
+    }
+    clip.frames
+        .iter()
+        .position(|frame| *frame == cell)
+        .map(|position| position as f32 / clip.fps)
+}
+
+/// Celda de la hoja bajo el puntero dentro de la rejilla de la timeline.
+#[must_use]
+pub(crate) fn cell_at(rect: Rect, columns: u32, rows: u32, pointer: Pos2) -> Option<u32> {
+    if !rect.contains(pointer) || columns == 0 || rows == 0 {
+        return None;
+    }
+    let column = ((pointer.x - rect.min.x) / rect.width() * columns as f32) as u32;
+    let row = ((pointer.y - rect.min.y) / rect.height() * rows as f32) as u32;
+    if column < columns && row < rows {
+        Some(row * columns + column)
+    } else {
+        None
+    }
+}
+
+/// Envía una edición al documento con etiqueta de historial estable (ADR-060).
+fn apply_animations(
+    app: &mut EditorApp,
+    id: u64,
+    index: usize,
+    animations: Vec<AnimationClip>,
+) -> bool {
+    app.timeline_state.playing = false;
+    match app.try_apply(EditorCommand::SetAnimationClips {
+        id,
+        index,
+        animations,
+    }) {
+        Ok(()) => true,
+        Err(error) => {
+            app.set_status(format!("No se pudo editar la animación: {error}"));
+            false
+        }
+    }
+}
+
+/// Dibuja la ventana de timeline y envía las ediciones al historial.
 pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.heading("Timeline de animación");
     let Some(id) = app.document.selection().first().copied() else {
         ui.label("Selecciona una entidad con un sprite animado.");
         return;
     };
-    let Some((meta, clips)) = selected_clips(app.document.scene(), id) else {
-        ui.label("La entidad seleccionada no tiene clips de animación.");
+    let Some((component_index, meta, clips)) = selected_sprite(app.document.scene(), id) else {
+        ui.label("La entidad seleccionada no tiene un sprite.");
         return;
     };
-    if app.timeline_state.clip >= clips.len() {
+    if !clips.is_empty() && app.timeline_state.clip >= clips.len() {
         app.timeline_state.clip = 0;
         app.timeline_state.elapsed = 0.0;
+        app.timeline_state.draft_name.clear();
     }
-    let clip = clips[app.timeline_state.clip].clone();
-    let total = duration(&clip);
+
+    let mut edited = false;
+    ui.horizontal(|ui| {
+        if ui.button("+ Clip").clicked() {
+            let mut next = clips.clone();
+            next.push(new_clip(meta, &next));
+            if apply_animations(app, id, component_index, next) {
+                app.timeline_state.clip = clips.len();
+                app.timeline_state.elapsed = 0.0;
+                app.timeline_state.draft_name.clear();
+                edited = true;
+            }
+        }
+        if ui.button("- Clip").clicked() && !clips.is_empty() {
+            let removing = app.timeline_state.clip.min(clips.len() - 1);
+            let mut next = clips.clone();
+            next.remove(removing);
+            let selected = removing.min(next.len().saturating_sub(1));
+            if apply_animations(app, id, component_index, next) {
+                app.timeline_state.clip = selected;
+                app.timeline_state.elapsed = 0.0;
+                app.timeline_state.draft_name.clear();
+                edited = true;
+            }
+        }
+    });
+    if edited {
+        return;
+    }
+
+    let clip_index = app.timeline_state.clip;
+    let Some(clip) = clips.get(clip_index).cloned() else {
+        ui.label("Sin clips. Pulsa «+ Clip» para crear el primero.");
+        return;
+    };
+    if app.timeline_state.draft_name.is_empty() {
+        app.timeline_state.draft_name = clip.name.clone();
+    }
+
     egui::ComboBox::from_label("Clip")
         .selected_text(clip.name.clone())
         .show_ui(ui, |ui| {
             for (index, candidate) in clips.iter().enumerate() {
                 if ui
-                    .selectable_label(index == app.timeline_state.clip, candidate.name.clone())
+                    .selectable_label(index == clip_index, candidate.name.clone())
                     .clicked()
                 {
                     app.timeline_state.clip = index;
                     app.timeline_state.elapsed = 0.0;
                     app.timeline_state.playing = false;
+                    app.timeline_state.draft_name.clear();
                 }
             }
         });
+    if app.timeline_state.clip != clip_index {
+        return;
+    }
+
+    let mut name_focused = false;
+    ui.horizontal(|ui| {
+        ui.label("Nombre");
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut app.timeline_state.draft_name).desired_width(160.0),
+        );
+        name_focused = response.has_focus();
+        let enter = name_focused && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if response.lost_focus() || enter {
+            let next_name = app.timeline_state.draft_name.trim().to_owned();
+            if next_name.is_empty() {
+                app.set_status("El nombre del clip no puede estar vacío");
+                app.timeline_state.draft_name = clip.name.clone();
+            } else if next_name != clip.name {
+                let next_clip = AnimationClip {
+                    name: next_name.clone(),
+                    ..clip.clone()
+                };
+                if apply_animations(
+                    app,
+                    id,
+                    component_index,
+                    replace_clip(&clips, clip_index, next_clip),
+                ) {
+                    app.timeline_state.draft_name = next_name;
+                    edited = true;
+                } else {
+                    app.timeline_state.draft_name = clip.name.clone();
+                }
+            }
+        }
+    });
+    if edited {
+        return;
+    }
+
+    ui.horizontal(|ui| {
+        let mut fps = clip.fps;
+        if !edited
+            && ui
+                .add(
+                    egui::DragValue::new(&mut fps)
+                        .speed(0.1)
+                        .range(0.0..=60.0)
+                        .prefix("fps "),
+                )
+                .changed()
+        {
+            let next_clip = AnimationClip {
+                fps,
+                ..clip.clone()
+            };
+            edited = apply_animations(
+                app,
+                id,
+                component_index,
+                replace_clip(&clips, clip_index, next_clip),
+            );
+        }
+        if !edited {
+            let mut looping = clip.looping;
+            if ui.checkbox(&mut looping, "Bucle").changed() {
+                let next_clip = AnimationClip {
+                    looping,
+                    ..clip.clone()
+                };
+                edited = apply_animations(
+                    app,
+                    id,
+                    component_index,
+                    replace_clip(&clips, clip_index, next_clip),
+                );
+            }
+        }
+    });
+    if edited {
+        return;
+    }
+
     ui.horizontal(|ui| {
         let label = if app.timeline_state.playing {
             "⏸ Pausa"
         } else {
             "▶ Reproducir"
         };
-        if ui.button(label).clicked() && total > 0.0 {
+        if ui.button(label).clicked() && duration(&clip) > 0.0 {
             app.timeline_state.playing = !app.timeline_state.playing;
         }
         if ui.button("Reiniciar").clicked() {
@@ -145,9 +384,16 @@ pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
             app.timeline_state.playing = false;
         }
     });
-    ui.add(
-        egui::Slider::new(&mut app.timeline_state.elapsed, 0.0..=total.max(0.0)).text("Tiempo (s)"),
-    );
+    let total = duration(&clip);
+    if ui
+        .add(
+            egui::Slider::new(&mut app.timeline_state.elapsed, 0.0..=total.max(0.0))
+                .text("Tiempo (s)"),
+        )
+        .changed()
+    {
+        app.timeline_state.playing = false;
+    }
     let frame = frame_at(&clip, app.timeline_state.elapsed);
     ui.label(format!(
         "Fotograma {frame} · celda {} de {} · posición {}/{}",
@@ -159,11 +405,41 @@ pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
     if !valid_clip(&clip, meta) {
         ui.colored_label(Color32::YELLOW, "Hay fotogramas fuera de la hoja");
     }
+    ui.label("Clic: alternar celda · arrastrar: mover el tiempo");
+
     let columns = meta.columns.max(1);
     let rows = meta.rows.max(1);
     let width = ui.available_width().min(260.0);
     let height = (width * rows as f32 / columns as f32).clamp(24.0, 260.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+    if let Some(pointer) = response.hover_pos().filter(|point| rect.contains(*point))
+        && let Some(cell) = cell_at(rect, columns, rows, pointer)
+        && cell < meta.frame_count()
+    {
+        if response.dragged() {
+            if let Some(elapsed) = elapsed_for_cell(&clip, cell) {
+                app.timeline_state.elapsed = elapsed;
+                app.timeline_state.playing = false;
+            }
+        } else if response.clicked() {
+            match toggle_frame(&clip, cell) {
+                Some(next_clip) => {
+                    edited = apply_animations(
+                        app,
+                        id,
+                        component_index,
+                        replace_clip(&clips, clip_index, next_clip),
+                    );
+                }
+                None => app.set_status("Un clip necesita al menos un fotograma"),
+            }
+        }
+    }
+    if edited {
+        return;
+    }
+
     for index in 0..meta.frame_count() {
         let column = index % columns;
         let row = index / columns;
@@ -176,6 +452,8 @@ pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
         );
         let color = if index as usize == frame {
             Color32::from_rgb(60, 140, 80)
+        } else if clip.frames.contains(&index) {
+            Color32::from_rgb(40, 90, 55)
         } else {
             Color32::from_gray(48)
         };
@@ -187,6 +465,10 @@ pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
             egui::StrokeKind::Middle,
         );
     }
+
+    if !name_focused && app.timeline_state.draft_name != clip.name {
+        app.timeline_state.draft_name = clip.name.clone();
+    }
 }
 
 #[cfg(test)]
@@ -194,7 +476,7 @@ mod tests {
     use super::*;
     use egui::{Pos2, Rect};
     use lunar_editor::EditorDocument;
-    use lunar_scenes::{Component, SceneEntity};
+    use lunar_scenes::SceneEntity;
 
     fn clip(frames: &[u32], fps: f32, looping: bool) -> AnimationClip {
         AnimationClip {
@@ -227,6 +509,7 @@ mod tests {
             clip: 0,
             elapsed: 1.0,
             playing: true,
+            draft_name: "caminar".to_owned(),
         };
         advance(&mut state, 0.5, &stopped);
         assert_eq!(state.elapsed, 1.0);
@@ -239,6 +522,7 @@ mod tests {
             clip: 0,
             elapsed: 0.9,
             playing: true,
+            draft_name: "caminar".to_owned(),
         };
         advance(&mut state, 0.2, &looping);
         assert!((state.elapsed - 0.1).abs() < 1e-6, "{}", state.elapsed);
@@ -263,6 +547,97 @@ mod tests {
         };
         assert!(valid_clip(&clip(&[0, 7], 8.0, true), meta));
         assert!(!valid_clip(&clip(&[8], 8.0, true), meta));
+    }
+
+    #[test]
+    fn editing_helpers_keep_clips_valid() {
+        let meta = SpriteMeta {
+            frame_width: 16,
+            frame_height: 16,
+            columns: 2,
+            rows: 2,
+            fps: 5.0,
+            looping: true,
+        };
+        let first = new_clip(meta, &[]);
+        assert_eq!(first.name, "clip 1");
+        assert_eq!(first.frames, vec![0]);
+        assert_eq!(first.fps, 5.0);
+        let second = new_clip(meta, std::slice::from_ref(&first));
+        assert_eq!(second.name, "clip 2");
+
+        let added = toggle_frame(&first, 3).expect("añadir celda");
+        assert_eq!(added.frames, vec![0, 3]);
+        let removed = toggle_frame(&added, 0).expect("quitar celda");
+        assert_eq!(removed.frames, vec![3]);
+        assert!(toggle_frame(&first, 0).is_none());
+
+        let renamed = replace_clip(
+            std::slice::from_ref(&first),
+            0,
+            AnimationClip {
+                name: "idle".to_owned(),
+                ..first.clone()
+            },
+        );
+        assert_eq!(renamed[0].name, "idle");
+        assert_eq!(elapsed_for_cell(&added, 3), Some(0.2));
+        assert_eq!(elapsed_for_cell(&added, 2), None);
+
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), egui::vec2(100.0, 50.0));
+        assert_eq!(cell_at(rect, 2, 2, Pos2::new(60.0, 30.0)), Some(1));
+        assert_eq!(cell_at(rect, 2, 2, Pos2::new(25.0, 50.0)), Some(2));
+        assert_eq!(cell_at(rect, 2, 2, Pos2::new(5.0, 30.0)), None);
+    }
+
+    #[test]
+    fn a_sprite_without_clips_can_be_selected() {
+        let mut scene = lunar_scenes::Scene::new();
+        let mut entity = SceneEntity::new(1);
+        entity.components.push(Component::Sprite {
+            asset: "hero.png".to_owned(),
+            meta: SpriteMeta::single_cell(),
+            animations: Vec::new(),
+        });
+        scene.entities.push(entity);
+        let (index, _, animations) = selected_sprite(&scene, 1).expect("sprite");
+        assert_eq!(index, 0);
+        assert!(animations.is_empty());
+        assert!(selected_sprite(&scene, 9).is_none());
+    }
+
+    #[test]
+    fn edits_go_through_the_document_history() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let mut scene = lunar_scenes::Scene::new();
+        let mut entity = SceneEntity::new(1);
+        entity.components.push(Component::Sprite {
+            asset: "hero.png".to_owned(),
+            meta: SpriteMeta::single_cell(),
+            animations: Vec::new(),
+        });
+        scene.entities.push(entity);
+        app.document = EditorDocument::from_scene(scene).expect("document");
+        app.select_clicked(1, false, false);
+
+        let next = vec![clip(&[0], 4.0, true)];
+        assert!(apply_animations(&mut app, 1, 0, next.clone()));
+        assert_eq!(
+            app.document.undo_labels().last().map(String::as_str),
+            Some("Editar clips de animación")
+        );
+        let Component::Sprite { animations, .. } = &app.document.scene().entities[0].components[0]
+        else {
+            panic!("sprite esperado");
+        };
+        assert_eq!(animations, &next);
+        assert!(app.document.undo());
+        let Component::Sprite { animations, .. } = &app.document.scene().entities[0].components[0]
+        else {
+            panic!("sprite esperado");
+        };
+        assert!(animations.is_empty());
     }
 
     #[test]
@@ -316,5 +691,7 @@ mod tests {
         );
         assert!(texts.iter().any(|text| text.contains("caminar")));
         assert!(texts.iter().any(|text| text.contains("Fotograma")));
+        assert!(texts.iter().any(|text| text.contains("+ Clip")));
+        assert!(texts.iter().any(|text| text.contains("Bucle")));
     }
 }

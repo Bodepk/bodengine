@@ -9,7 +9,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::Path;
 
-use lunar_scenes::{Component, Prefab, Scene, SceneEntity, SceneError, Transform};
+use lunar_scenes::{AnimationClip, Component, Prefab, Scene, SceneEntity, SceneError, Transform};
 
 /// Tope de pasos recordados por pilas (ADR-057); evita crecimiento sin límite.
 pub const MAX_HISTORY: usize = 200;
@@ -23,6 +23,8 @@ pub enum EditorError {
     UnknownEntity(u64),
     /// El índice de componente no existe en la entidad.
     ComponentIndex { id: u64, index: usize },
+    /// El componente señalado no es un sprite y no tiene clips (ADR-060).
+    NotSprite { id: u64, index: usize },
 }
 
 impl fmt::Display for EditorError {
@@ -32,6 +34,12 @@ impl fmt::Display for EditorError {
             Self::UnknownEntity(id) => write!(f, "entidad desconocida: {id}"),
             Self::ComponentIndex { id, index } => {
                 write!(f, "componente {index} inexistente en la entidad {id}")
+            }
+            Self::NotSprite { id, index } => {
+                write!(
+                    f,
+                    "el componente {index} de la entidad {id} no es un sprite"
+                )
             }
         }
     }
@@ -74,6 +82,12 @@ pub enum EditorCommand {
     },
     /// Elimina un componente por índice.
     RemoveComponent { id: u64, index: usize },
+    /// Sustituye los clips de animación de un sprite conservando asset y meta (ADR-060).
+    SetAnimationClips {
+        id: u64,
+        index: usize,
+        animations: Vec<AnimationClip>,
+    },
     /// Reordena una entidad dentro del vector de la escena (ADR-020).
     MoveEntity { id: u64, to: usize },
     /// Clona una entidad con un identificador nuevo (ADR-020).
@@ -136,6 +150,7 @@ impl EditorCommand {
             Self::SetComponent { .. } => "Editar componente",
             Self::SetComponents { .. } => "Editar componentes",
             Self::RemoveComponent { .. } => "Quitar componente",
+            Self::SetAnimationClips { .. } => "Editar clips de animación",
             Self::MoveEntity { .. } => "Reordenar entidad",
             Self::DuplicateEntity { .. } => "Duplicar entidad",
             Self::DuplicateEntities { .. } => "Duplicar selección",
@@ -480,6 +495,30 @@ fn mutate(
                 });
             }
             entity.components.remove(*index);
+        }
+        EditorCommand::SetAnimationClips {
+            id,
+            index,
+            animations,
+        } => {
+            let entity = entity_mut(scene, *id)?;
+            let Some(slot) = entity.components.get_mut(*index) else {
+                return Err(EditorError::ComponentIndex {
+                    id: *id,
+                    index: *index,
+                });
+            };
+            match slot {
+                Component::Sprite {
+                    animations: target, ..
+                } => *target = animations.clone(),
+                _ => {
+                    return Err(EditorError::NotSprite {
+                        id: *id,
+                        index: *index,
+                    });
+                }
+            }
         }
         EditorCommand::MoveEntity { id, to } => {
             let from = position_of(scene, *id)?;
@@ -1030,6 +1069,125 @@ mod tests {
 
         assert!(document.undo());
         assert_eq!(document.scene().entities[0].components, vec![sprite]);
+    }
+
+    #[test]
+    fn animation_clips_are_edited_with_labelled_commands() {
+        use lunar_scenes::{AnimationClip, SpriteMeta};
+
+        let mut document = EditorDocument::new();
+        document
+            .apply(EditorCommand::CreateEntity { id: 1, name: None })
+            .expect("create entity");
+        document
+            .apply(EditorCommand::AddComponent {
+                id: 1,
+                component: Component::Sprite {
+                    asset: "sheet.png".to_owned(),
+                    meta: SpriteMeta {
+                        frame_width: 16,
+                        frame_height: 16,
+                        columns: 2,
+                        rows: 1,
+                        fps: 4.0,
+                        looping: true,
+                    },
+                    animations: Vec::new(),
+                },
+            })
+            .expect("add sprite");
+
+        let idle = AnimationClip {
+            name: "idle".to_owned(),
+            frames: vec![0, 1],
+            fps: 4.0,
+            looping: true,
+        };
+        document
+            .apply(EditorCommand::SetAnimationClips {
+                id: 1,
+                index: 0,
+                animations: vec![idle.clone()],
+            })
+            .expect("edit clips");
+        assert_eq!(
+            document.undo_labels().last().map(String::as_str),
+            Some("Editar clips de animación")
+        );
+        let Component::Sprite {
+            asset,
+            meta,
+            animations,
+        } = &document.scene().entities[0].components[0]
+        else {
+            panic!("el componente 0 sigue siendo un sprite");
+        };
+        assert_eq!(asset, "sheet.png");
+        assert_eq!(meta.columns, 2);
+        assert_eq!(animations, &vec![idle.clone()]);
+
+        assert!(
+            document
+                .apply(EditorCommand::SetAnimationClips {
+                    id: 1,
+                    index: 0,
+                    animations: vec![idle.clone(), idle.clone()],
+                })
+                .is_err()
+        );
+        assert_eq!(
+            document.scene().entities[0].components[0],
+            Component::Sprite {
+                asset: "sheet.png".to_owned(),
+                meta: SpriteMeta {
+                    frame_width: 16,
+                    frame_height: 16,
+                    columns: 2,
+                    rows: 1,
+                    fps: 4.0,
+                    looping: true,
+                },
+                animations: vec![idle.clone()],
+            }
+        );
+
+        assert!(document.undo());
+        let Component::Sprite { animations, .. } = &document.scene().entities[0].components[0]
+        else {
+            panic!("el componente 0 sigue siendo un sprite");
+        };
+        assert!(animations.is_empty());
+        assert!(document.redo());
+        let Component::Sprite { animations, .. } = &document.scene().entities[0].components[0]
+        else {
+            panic!("el componente 0 sigue siendo un sprite");
+        };
+        assert_eq!(animations, &vec![idle]);
+
+        document
+            .apply(EditorCommand::AddComponent {
+                id: 1,
+                component: Component::Image {
+                    asset: "plain.png".to_owned(),
+                },
+            })
+            .expect("add image");
+        assert_eq!(
+            document.apply(EditorCommand::SetAnimationClips {
+                id: 1,
+                index: 1,
+                animations: Vec::new(),
+            }),
+            Err(EditorError::NotSprite { id: 1, index: 1 })
+        );
+        assert_eq!(
+            document.apply(EditorCommand::SetAnimationClips {
+                id: 1,
+                index: 9,
+                animations: Vec::new(),
+            }),
+            Err(EditorError::ComponentIndex { id: 1, index: 9 })
+        );
     }
 
     #[test]

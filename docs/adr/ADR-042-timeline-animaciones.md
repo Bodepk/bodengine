@@ -1,8 +1,8 @@
 # ADR-042: Timeline de animaciones en el editor
 
-- Estado: Aceptada
+- Estado: Supersedida por ADR-060 en edición y *scrub*; la reproducción sigue vigente
 - Fecha: 2026-11-27
-- Relacionada: ADR-027 (escenas v2 con clips), ADR-030 (inspector de componentes), ADR-019/020 (GUI opcional)
+- Relacionada: ADR-027 (escenas v2 con clips), ADR-030 (inspector de componentes), ADR-019/020 (GUI opcional), ADR-060 (timeline editable)
 
 ## Contexto
 
@@ -20,4 +20,4 @@ El esquema v2 serializa `AnimationClip { name, frames, fps, looping }` dentro de
 
 - Se puede comprobar visualmente la secuencia de fotogramas de un sprite sin abrir el juego ni iniciar el Play de física.
 - La reproducción usa el reloj de la GUI, no el bucle de 60 Hz: es una vista previa y no garantiza sincronía con el runtime de C++.
-- La reproducción de vídeo/audio, el scrub con arrastre sobre la rejilla y la edición de clips desde la timeline quedan fuera de alcance.
+- La reproducción de vídeo/audio quedó fuera de alcance. El *scrub* con arrastre y la edición de clips desde la timeline también quedaban fuera aquí, pero ADR-060 los incorpora en Fase 4; esta consecuencia queda superada solo en ese alcance.
