@@ -78,6 +78,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [059](ADR-059-fase-4-alcance.md) | Fase 4 del editor: alcance y límites | Aceptada |
 | [060](ADR-060-timeline-editable.md) | Timeline de animación editable | Aceptada |
 | [061](ADR-061-persistencia-layout-vistas.md) | Persistencia del layout y del estado de vista | Aceptada |
+| [062](ADR-062-validacion-accionable.md) | Validación accionable: filtros y exportación | Aceptada |
 
 ## Consecuencias
 

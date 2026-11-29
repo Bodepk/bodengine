@@ -1462,6 +1462,9 @@ mod tests {
     fn the_3d_panel_draws_camera_controls() {
         let ctx = egui::Context::default();
         let mut app = EditorApp::new(None, &ctx);
+        // ADR-061: el sombreado se lee de settings.txt; fijamos el default para
+        // que la prueba no dependa de las preferencias del usuario.
+        app.shading_mode = ShadingMode::Wireframe;
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
             ..Default::default()
@@ -1540,6 +1543,9 @@ mod tests {
         app.apply(EditorCommand::CreateEntity { id: 1, name: None });
         app.material_library
             .insert("piedra.material.json".to_owned(), Material::default());
+        // ADR-061: la cámara se restaura de settings.txt; usamos la inicial para
+        // que la prueba sea determinista.
+        app.camera3d = Camera3D::default();
         let camera = app.camera3d;
         let pointer = project([0.0; 3], camera, rect()).unwrap();
         let drag = AssetDrag::new("piedra.material.json", AssetKind::Material);

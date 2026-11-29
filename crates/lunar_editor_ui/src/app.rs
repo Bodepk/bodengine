@@ -97,6 +97,8 @@ pub(crate) struct EditorApp {
     /// Informe de validación y su ventana (E46); solo se persiste si está abierta (E54).
     pub(crate) show_validation: bool,
     pub(crate) validation_issues: Vec<crate::validation::Issue>,
+    /// Filtros de la ventana de validación; no se persisten (E55, ADR-062).
+    pub(crate) validation_filter: crate::validation::ValidationFilter,
     /// Ventana de timeline y su reloj de vista previa; solo se persiste si está abierta (E54).
     pub(crate) show_timeline: bool,
     pub(crate) timeline_state: crate::timeline::TimelineState,
@@ -240,6 +242,7 @@ impl EditorApp {
             show_history: settings.show_history,
             show_validation: settings.show_validation,
             validation_issues: Vec::new(),
+            validation_filter: crate::validation::ValidationFilter::default(),
             show_timeline: settings.show_timeline,
             timeline_state: crate::timeline::TimelineState::default(),
             start_time,

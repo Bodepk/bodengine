@@ -1,10 +1,12 @@
-//! Validación legible de la escena del editor (E46, ADR-046).
+//! Validación legible y accionable de la escena del editor (E46/E55, ADR-046/062).
 //!
 //! El análisis es puro: recibe la escena y el estado ya cargado de assets y
-//! scripts, y devuelve una lista de problemas. La ventana solo muestra esa
-//! lista; ninguna comprobación muta la escena ni escribe ficheros.
+//! scripts, y devuelve una lista de problemas con categoría y entidad. Los
+//! filtros y el informe exportado trabajan sobre esa lista; ninguna
+//! comprobación muta la escena ni autorepara silenciosamente.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use egui::Color32;
 use egui::Ui;
@@ -22,25 +24,94 @@ pub(crate) enum Severity {
     Warn,
 }
 
-/// Problema de escena, assets o scripts listo para mostrar.
+impl Severity {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Error => "Error",
+            Self::Warn => "Aviso",
+        }
+    }
+}
+
+/// Origen del problema, para filtrar el informe sin volver a analizar la escena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IssueCategory {
+    Scene,
+    Entity,
+    Prefab,
+    Asset,
+    Sprite,
+    Script,
+}
+
+impl IssueCategory {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Scene,
+        Self::Entity,
+        Self::Prefab,
+        Self::Asset,
+        Self::Sprite,
+        Self::Script,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Scene => "Escena",
+            Self::Entity => "Entidad",
+            Self::Prefab => "Plantilla",
+            Self::Asset => "Asset",
+            Self::Sprite => "Sprite",
+            Self::Script => "Script",
+        }
+    }
+}
+
+/// Problema de escena, assets o scripts listo para mostrar y exportar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Issue {
     pub(crate) severity: Severity,
+    pub(crate) category: IssueCategory,
+    /// Id de la escena implicado, cuando el problema pertenece a una entidad.
+    pub(crate) entity: Option<u64>,
     pub(crate) message: String,
 }
 
 impl Issue {
-    fn warn(message: impl Into<String>) -> Self {
+    fn warn(category: IssueCategory, entity: Option<u64>, message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Warn,
+            category,
+            entity,
             message: message.into(),
         }
     }
 
-    fn error(message: impl Into<String>) -> Self {
+    fn error(category: IssueCategory, entity: Option<u64>, message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
+            category,
+            entity,
             message: message.into(),
+        }
+    }
+}
+
+/// Filtros de la ventana; no se persisten (ADR-061/062).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidationFilter {
+    pub(crate) errors: bool,
+    pub(crate) warnings: bool,
+    pub(crate) query: String,
+    pub(crate) category: Option<IssueCategory>,
+}
+
+impl Default for ValidationFilter {
+    fn default() -> Self {
+        Self {
+            errors: true,
+            warnings: true,
+            query: String::new(),
+            category: None,
         }
     }
 }
@@ -57,14 +128,19 @@ pub(crate) fn validate(
     let mut issues = Vec::new();
 
     for id in duplicate_ids(&scene.entities) {
-        issues.push(Issue::error(format!("Id de entidad duplicado: #{id}")));
+        issues.push(Issue::error(
+            IssueCategory::Scene,
+            Some(id),
+            format!("Id de entidad duplicado: #{id}"),
+        ));
     }
     for prefab in &scene.prefabs {
         for id in duplicate_ids(&prefab.entities) {
-            issues.push(Issue::error(format!(
-                "Plantilla «{}»: id duplicado #{id}",
-                prefab.name
-            )));
+            issues.push(Issue::error(
+                IssueCategory::Prefab,
+                None,
+                format!("Plantilla «{}»: id duplicado #{id}", prefab.name),
+            ));
         }
     }
 
@@ -77,28 +153,37 @@ pub(crate) fn validate(
                 | Component::Audio { asset, .. } => Some(asset.as_str()),
                 Component::Collider2D { shape, .. } => {
                     if !crate::colliders::valid_half(&crate::colliders::half2(*shape)) {
-                        issues.push(Issue::error(format!(
-                            "Entidad #{}: colisionador 2D con dimensiones inválidas",
-                            entity.id
-                        )));
+                        issues.push(Issue::error(
+                            IssueCategory::Entity,
+                            Some(entity.id),
+                            format!(
+                                "Entidad #{}: colisionador 2D con dimensiones inválidas",
+                                entity.id
+                            ),
+                        ));
                     }
                     None
                 }
                 Component::Collider3D { shape, .. } => {
                     if !crate::colliders::valid_half(&crate::colliders::half3(*shape)) {
-                        issues.push(Issue::error(format!(
-                            "Entidad #{}: colisionador 3D con dimensiones inválidas",
-                            entity.id
-                        )));
+                        issues.push(Issue::error(
+                            IssueCategory::Entity,
+                            Some(entity.id),
+                            format!(
+                                "Entidad #{}: colisionador 3D con dimensiones inválidas",
+                                entity.id
+                            ),
+                        ));
                     }
                     None
                 }
                 Component::PrefabRef { name } => {
                     if !scene.prefabs.iter().any(|prefab| prefab.name == *name) {
-                        issues.push(Issue::warn(format!(
-                            "Entidad #{}: plantilla desconocida «{}»",
-                            entity.id, name
-                        )));
+                        issues.push(Issue::warn(
+                            IssueCategory::Prefab,
+                            Some(entity.id),
+                            format!("Entidad #{}: plantilla desconocida «{}»", entity.id, name),
+                        ));
                     }
                     None
                 }
@@ -106,10 +191,11 @@ pub(crate) fn validate(
             if let Some(asset) =
                 asset.filter(|path| !path.is_empty() && !asset_exists(path, entries, guids))
             {
-                issues.push(Issue::warn(format!(
-                    "Entidad #{}: asset no encontrado «{}»",
-                    entity.id, asset
-                )));
+                issues.push(Issue::warn(
+                    IssueCategory::Asset,
+                    Some(entity.id),
+                    format!("Entidad #{}: asset no encontrado «{}»", entity.id, asset),
+                ));
             }
             if let Component::Sprite {
                 meta, animations, ..
@@ -117,10 +203,14 @@ pub(crate) fn validate(
             {
                 for clip in animations {
                     if !crate::timeline::valid_clip(clip, *meta) {
-                        issues.push(Issue::warn(format!(
-                            "Entidad #{}: el clip «{}» tiene celdas fuera de la hoja",
-                            entity.id, clip.name
-                        )));
+                        issues.push(Issue::warn(
+                            IssueCategory::Sprite,
+                            Some(entity.id),
+                            format!(
+                                "Entidad #{}: el clip «{}» tiene celdas fuera de la hoja",
+                                entity.id, clip.name
+                            ),
+                        ));
                     }
                 }
             }
@@ -129,13 +219,19 @@ pub(crate) fn validate(
 
     for id in scripts.ids() {
         if !scene.entities.iter().any(|entity| entity.id == id) {
-            issues.push(Issue::warn(format!(
-                "scripts.map.txt: comportamiento sin entidad #{id}"
-            )));
+            issues.push(Issue::warn(
+                IssueCategory::Script,
+                Some(id),
+                format!("scripts.map.txt: comportamiento sin entidad #{id}"),
+            ));
         }
     }
     for diagnostic in crate::scripts::diagnostics(diagnostics_text) {
-        issues.push(Issue::error(format!("Scripts: {diagnostic}")));
+        issues.push(Issue::error(
+            IssueCategory::Script,
+            None,
+            format!("Scripts: {diagnostic}"),
+        ));
     }
 
     issues
@@ -164,34 +260,152 @@ fn asset_exists(asset: &str, entries: &[AssetEntry], guids: &GuidIndex) -> bool 
     entries.iter().any(|entry| entry.path == resolved)
 }
 
-/// Dibuja el informe. El botón «Comprobar» recalcula el estado en memoria.
+/// Aplica los filtros de la ventana sin recalcular ni mutar el informe.
+#[must_use]
+pub(crate) fn filter_issues<'a>(issues: &'a [Issue], filter: &ValidationFilter) -> Vec<&'a Issue> {
+    let query = filter.query.trim().to_lowercase();
+    issues
+        .iter()
+        .filter(|issue| {
+            let severity_ok = match issue.severity {
+                Severity::Error => filter.errors,
+                Severity::Warn => filter.warnings,
+            };
+            let category_ok = filter
+                .category
+                .is_none_or(|wanted| wanted == issue.category);
+            let text_ok = query.is_empty()
+                || format!("{} {}", issue.category.label(), issue.message)
+                    .to_lowercase()
+                    .contains(&query);
+            severity_ok && category_ok && text_ok
+        })
+        .collect()
+}
+
+/// Texto estable del informe completo; no incluye marcas de tiempo.
+#[must_use]
+pub(crate) fn report_text(scene: &Path, issues: &[Issue]) -> String {
+    let errors = issues
+        .iter()
+        .filter(|issue| issue.severity == Severity::Error)
+        .count();
+    let warnings = issues.len() - errors;
+    let mut text = String::new();
+    text.push_str("Validación de escena\n");
+    text.push_str(&format!("Escena: {}\n", scene.display()));
+    text.push_str(&format!(
+        "Problemas: {} · {errors} error(es) · {warnings} aviso(s)\n",
+        issues.len()
+    ));
+    for issue in issues {
+        text.push_str(&format!(
+            "[{}] {}: {}\n",
+            issue.severity.label(),
+            issue.category.label(),
+            issue.message
+        ));
+    }
+    text
+}
+
+/// Destino nuevo junto a la escena, con sufijo si el nombre ya existe.
+#[must_use]
+pub(crate) fn report_path(scene: &Path) -> PathBuf {
+    let stem = scene
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("validacion");
+    let parent = scene
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for attempt in 0..u32::MAX {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let candidate = parent.join(format!("{stem}.validation{suffix}.txt"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem}.validation-{}.txt", std::process::id()))
+}
+
+/// Exporta el informe completo a texto plano, sin tocar la escena ni sidecars.
+pub(crate) fn export_report(app: &mut EditorApp) {
+    let path = report_path(&app.path);
+    match std::fs::write(&path, report_text(&app.path, &app.validation_issues)) {
+        Ok(()) => app.set_status(format!("Informe exportado: {}", path.display())),
+        Err(error) => app.set_status(format!("No se pudo exportar el informe: {error}")),
+    }
+}
+
+/// Dibuja el informe, sus filtros y la exportación (E46/E55).
 pub(crate) fn validation_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.heading("Validación de escena");
-    if ui.button("Comprobar").clicked() {
-        app.run_validation();
-    }
+    ui.horizontal(|ui| {
+        if ui.button("Comprobar").clicked() {
+            app.run_validation();
+        }
+        if ui.button("Exportar informe").clicked() {
+            export_report(app);
+        }
+    });
+
+    let filter = &mut app.validation_filter;
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut filter.errors, "Errores");
+        ui.checkbox(&mut filter.warnings, "Avisos");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Buscar:");
+        ui.text_edit_singleline(&mut filter.query);
+    });
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_label("Categoría")
+            .selected_text(filter.category.map_or("Todas", IssueCategory::label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filter.category, None, "Todas");
+                for &category in &IssueCategory::ALL {
+                    ui.selectable_value(&mut filter.category, Some(category), category.label());
+                }
+            });
+    });
+
     let errors = app
         .validation_issues
         .iter()
         .filter(|issue| issue.severity == Severity::Error)
         .count();
     let warnings = app.validation_issues.len() - errors;
+    let visible = filter_issues(&app.validation_issues, &app.validation_filter);
     ui.label(format!(
-        "{} problema(s) · {errors} error(es) · {warnings} aviso(s)",
-        app.validation_issues.len()
+        "{} problema(s) · {errors} error(es) · {warnings} aviso(s) · {} visible(s)",
+        app.validation_issues.len(),
+        visible.len()
     ));
     ui.separator();
     egui::ScrollArea::vertical().show(ui, |ui| {
         if app.validation_issues.is_empty() {
             ui.label("Sin problemas. Pulsa «Comprobar» para analizar la escena.");
+        } else if visible.is_empty() {
+            ui.label("Ningún problema pasa el filtro.");
         }
-        for issue in &app.validation_issues {
+        for issue in visible {
             let (label, color) = match issue.severity {
                 Severity::Error => ("Error", Color32::from_rgb(230, 90, 90)),
                 Severity::Warn => ("Aviso", Color32::YELLOW),
             };
             ui.horizontal(|ui| {
                 ui.colored_label(color, label);
+                ui.colored_label(Color32::GRAY, format!("[{}]", issue.category.label()));
+                if let Some(id) = issue.entity {
+                    ui.monospace(format!("#{id}"));
+                }
                 ui.label(&issue.message);
             });
         }
@@ -295,6 +509,27 @@ mod tests {
         );
         assert!(issues.iter().any(|issue| issue.message.contains("#99")));
         assert!(issues.iter().any(|issue| issue.severity == Severity::Error));
+        assert!(issues.iter().any(|issue| {
+            issue.category == IssueCategory::Asset
+                && issue.entity == Some(1)
+                && issue.message.contains("falta.wav")
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.category == IssueCategory::Prefab && issue.message.contains("inexistente")
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.category == IssueCategory::Sprite && issue.message.contains("celdas fuera")
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.category == IssueCategory::Script
+                && issue.entity == Some(99)
+                && issue.message.contains("#99")
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.category == IssueCategory::Script
+                && issue.entity.is_none()
+                && issue.message.starts_with("Scripts:")
+        }));
     }
 
     #[test]
@@ -357,5 +592,96 @@ mod tests {
             *asset = guid;
         }
         assert!(validate(&scene, &entries, &guids, &ScriptMap::default(), "").is_empty());
+    }
+
+    #[test]
+    fn filters_cut_by_severity_category_and_text() {
+        let issues = vec![
+            Issue::error(IssueCategory::Entity, Some(1), "Entidad #1: rota"),
+            Issue::warn(IssueCategory::Asset, Some(2), "Asset falta.png"),
+            Issue::error(IssueCategory::Script, None, "Scripts: fallo"),
+        ];
+        assert_eq!(
+            filter_issues(&issues, &ValidationFilter::default()).len(),
+            3
+        );
+
+        let errors_only = ValidationFilter {
+            warnings: false,
+            ..ValidationFilter::default()
+        };
+        assert_eq!(filter_issues(&issues, &errors_only).len(), 2);
+
+        let assets_only = ValidationFilter {
+            category: Some(IssueCategory::Asset),
+            ..ValidationFilter::default()
+        };
+        let visible = filter_issues(&issues, &assets_only);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].entity, Some(2));
+
+        let searched = ValidationFilter {
+            query: "FALTA".to_owned(),
+            ..ValidationFilter::default()
+        };
+        assert_eq!(filter_issues(&issues, &searched).len(), 1);
+
+        let nothing = ValidationFilter {
+            errors: false,
+            warnings: false,
+            ..ValidationFilter::default()
+        };
+        assert!(filter_issues(&issues, &nothing).is_empty());
+    }
+
+    #[test]
+    fn report_text_is_deterministic_and_complete() {
+        let issues = vec![
+            Issue::error(IssueCategory::Entity, Some(1), "Entidad #1: rota"),
+            Issue::warn(IssueCategory::Asset, Some(2), "Asset falta.png"),
+            Issue::error(IssueCategory::Script, None, "Scripts: fallo"),
+        ];
+        let text = report_text(Path::new("demo.scene.json"), &issues);
+        assert!(text.starts_with("Validación de escena\nEscena: demo.scene.json\n"));
+        assert!(text.contains("Problemas: 3 · 2 error(es) · 1 aviso(s)"));
+        assert!(text.contains("[Error] Entidad: Entidad #1: rota"));
+        assert!(text.contains("[Aviso] Asset: Asset falta.png"));
+        assert!(text.contains("[Error] Script: Scripts: fallo"));
+        assert!(!text.contains("2026-"));
+        assert_eq!(text, report_text(Path::new("demo.scene.json"), &issues));
+    }
+
+    #[test]
+    fn export_uses_a_fresh_name_and_never_overwrites() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar_validation_e55_{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let scene = root.join("demo.scene.json");
+        let first = root.join("demo.scene.validation.txt");
+        std::fs::write(&first, "previo").expect("fichero previo");
+
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.path = scene;
+        app.validation_issues = vec![Issue::error(
+            IssueCategory::Entity,
+            Some(1),
+            "Entidad #1: rota",
+        )];
+
+        export_report(&mut app);
+
+        assert_eq!(std::fs::read_to_string(&first).expect("previo"), "previo");
+        let exported =
+            std::fs::read_to_string(root.join("demo.scene.validation-1.txt")).expect("export");
+        assert!(exported.contains("Entidad #1: rota"));
+        assert_eq!(
+            report_path(&root.join("demo.scene.json")),
+            root.join("demo.scene.validation-2.txt")
+        );
+        std::fs::remove_dir_all(&root).expect("limpieza");
     }
 }
