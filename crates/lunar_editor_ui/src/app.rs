@@ -1884,6 +1884,15 @@ impl EditorApp {
 impl eframe::App for EditorApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.draw(ui, &ctx);
+    }
+}
+
+impl EditorApp {
+    /// Dibuja la ventana completa. Separado de `eframe::App` para poder
+    /// ejecutarlo en pruebas sin una ventana real (auditoría de UI).
+    pub(crate) fn draw(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let ctx = ctx.clone();
         let dt = ctx.input(|input| input.stable_dt);
         let now_ms = (ctx.input(|input| input.time) * 1000.0) as u64;
         self.tick_play(dt);
@@ -1915,10 +1924,14 @@ impl eframe::App for EditorApp {
             .size_range(layout::STATUS_HEIGHT..=layout::STATUS_HEIGHT)
             .resizable(false)
             .show(ui, |ui| {
+                let entities = self.document.scene().entities.len();
                 if self.status.is_empty() {
-                    ui.label("Listo");
+                    ui.label(format!("Listo · {entities} entidad(es)"));
                 } else {
-                    ui.colored_label(egui::Color32::LIGHT_GREEN, self.status.clone());
+                    ui.colored_label(
+                        egui::Color32::LIGHT_GREEN,
+                        format!("{} · {entities} entidad(es)", self.status),
+                    );
                 }
             });
         egui::Panel::bottom("console")

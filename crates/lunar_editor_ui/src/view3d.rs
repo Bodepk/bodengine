@@ -975,8 +975,6 @@ fn handle_camera(app: &mut EditorApp, ui: &mut Ui, rect: Rect, response: &egui::
 pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.label("Vista 3D");
-        crate::canvas::view_mode_switch(app, ui);
-        ui.separator();
         if ui
             .checkbox(&mut app.show_grid3d, "Rejilla")
             .on_hover_text("Mostrar u ocultar la rejilla finita del suelo")

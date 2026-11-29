@@ -9,13 +9,6 @@ use crate::tools::EntityTemplate;
 
 pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Lunar Editor")
-                .heading()
-                .strong()
-                .color(Color32::from_rgb(122, 178, 255)),
-        );
-        ui.separator();
         ui.menu_button("Archivo", |ui| {
             if ui.button("Nuevo").clicked() {
                 app.request_new();
@@ -111,6 +104,8 @@ pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
             }
         });
         ui.separator();
+        crate::canvas::view_mode_switch(app, ui);
+        ui.separator();
         let scene_name = app.path.file_name().map_or_else(
             || "Sin escena".to_owned(),
             |name| name.to_string_lossy().into_owned(),
@@ -121,12 +116,6 @@ pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
             ui.colored_label(Color32::YELLOW, "●")
                 .on_hover_text("Cambios sin guardar");
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(format!(
-                "{} entidad(es)",
-                app.document.scene().entities.len()
-            ));
-        });
     });
 }
 

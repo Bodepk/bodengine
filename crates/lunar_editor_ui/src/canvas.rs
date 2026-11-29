@@ -143,7 +143,6 @@ pub(crate) fn canvas_ui(app: &mut EditorApp, ui: &mut Ui) {
             preferences_changed = true;
         }
         ui.separator();
-        view_mode_switch(app, ui);
         ui.label(
             "W mover · E rotar · R escalar · Q espacio · F encuadrar · rueda zoom · derecho paneo",
         );
@@ -940,15 +939,24 @@ mod tests {
             ..Default::default()
         };
         let mut first = ctx.run_pass(input.clone(), |ctx| {
-            egui::Window::new("Lienzo de prueba").show(ctx, |ui| canvas_ui(&mut app, ui));
+            egui::Window::new("Lienzo de prueba").show(ctx, |ui| {
+                crate::hierarchy::toolbar_ui(&mut app, ui);
+                canvas_ui(&mut app, ui);
+            });
         });
         first.textures_delta.clear();
         let mut second = ctx.run_pass(input.clone(), |ctx| {
-            egui::Window::new("Lienzo de prueba").show(ctx, |ui| canvas_ui(&mut app, ui));
+            egui::Window::new("Lienzo de prueba").show(ctx, |ui| {
+                crate::hierarchy::toolbar_ui(&mut app, ui);
+                canvas_ui(&mut app, ui);
+            });
         });
         second.textures_delta.clear();
         let mut output = ctx.run_pass(input, |ctx| {
-            egui::Window::new("Lienzo de prueba").show(ctx, |ui| canvas_ui(&mut app, ui));
+            egui::Window::new("Lienzo de prueba").show(ctx, |ui| {
+                crate::hierarchy::toolbar_ui(&mut app, ui);
+                canvas_ui(&mut app, ui);
+            });
         });
         output.textures_delta.clear();
         let texts: Vec<String> = output

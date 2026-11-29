@@ -6,6 +6,8 @@
 
 mod app;
 mod assets;
+#[cfg(test)]
+mod audit;
 mod canvas;
 mod components;
 mod config;
