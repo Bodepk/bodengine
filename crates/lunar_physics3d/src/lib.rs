@@ -5,10 +5,12 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use lunar_math::{Quat, Vec3};
 use rapier3d::prelude::{
-    ColliderBuilder, ColliderHandle, PhysicsWorld, QueryFilter, Ray, RigidBodyBuilder,
+    ActiveEvents, ChannelEventCollector, ColliderBuilder, ColliderHandle, CollisionEvent,
+    CollisionEventFlags, PhysicsWorld, QueryFilter, Ray, RigidBodyBuilder, RigidBodyType,
 };
 
 /// Identificador opaco de un cuerpo rígido.
@@ -20,6 +22,14 @@ pub struct BodyId(u64);
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ColliderId(u64);
+
+impl ColliderId {
+    /// Devuelve el valor opaco, para traducciones en la bridge (ADR-057).
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// Tipo de cuerpo rígido.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +134,8 @@ pub struct ColliderDesc3D {
     density: f32,
     restitution: f32,
     friction: f32,
+    sensor: bool,
+    events: bool,
 }
 
 impl ColliderDesc3D {
@@ -135,6 +147,8 @@ impl ColliderDesc3D {
             density: 1.0,
             restitution: 0.0,
             friction: 0.5,
+            sensor: false,
+            events: false,
         }
     }
 
@@ -159,6 +173,23 @@ impl ColliderDesc3D {
         self
     }
 
+    /// Marca el colisionador como sensor y activa sus eventos (ADR-057).
+    #[must_use]
+    pub const fn with_sensor(mut self, sensor: bool) -> Self {
+        self.sensor = sensor;
+        if sensor {
+            self.events = true;
+        }
+        self
+    }
+
+    /// Activa los eventos de inicio/fin de colisión (ADR-057).
+    #[must_use]
+    pub const fn with_collision_events(mut self, events: bool) -> Self {
+        self.events = events;
+        self
+    }
+
     fn is_valid(self) -> bool {
         self.shape.is_valid()
             && self.density.is_finite()
@@ -180,10 +211,17 @@ impl ColliderDesc3D {
                 radius,
             } => ColliderBuilder::capsule_y(half_height, radius),
         };
+        let events = if self.events {
+            ActiveEvents::COLLISION_EVENTS
+        } else {
+            ActiveEvents::empty()
+        };
         builder
             .density(self.density)
             .restitution(self.restitution)
             .friction(self.friction)
+            .sensor(self.sensor)
+            .active_events(events)
     }
 }
 
@@ -200,6 +238,15 @@ pub struct BodyState3D {
 pub struct RayHit3D {
     pub collider: ColliderId,
     pub toi: f32,
+}
+
+/// Evento de colición con colisionadores identificados por la API pública (ADR-057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollisionEvent3D {
+    pub first: ColliderId,
+    pub second: ColliderId,
+    pub started: bool,
+    pub sensor: bool,
 }
 
 /// Error devuelto cuando el paso temporal no es finito y positivo.
@@ -223,6 +270,9 @@ pub struct PhysicsWorld3D {
     colliders_by_body: HashMap<BodyId, Vec<ColliderId>>,
     next_body: u64,
     next_collider: u64,
+    collision_sender: Sender<CollisionEvent>,
+    collision_receiver: Receiver<CollisionEvent>,
+    pending_events: Vec<CollisionEvent3D>,
 }
 
 impl PhysicsWorld3D {
@@ -233,6 +283,7 @@ impl PhysicsWorld3D {
             gravity: to_vector(gravity),
             ..Default::default()
         };
+        let (collision_sender, collision_receiver) = mpsc::channel();
         Self {
             world,
             bodies: HashMap::new(),
@@ -241,6 +292,9 @@ impl PhysicsWorld3D {
             colliders_by_body: HashMap::new(),
             next_body: 0,
             next_collider: 0,
+            collision_sender,
+            collision_receiver,
+            pending_events: Vec::new(),
         }
     }
 
@@ -337,13 +391,161 @@ impl PhysicsWorld3D {
         true
     }
 
+    /// Fija la velocidad lineal de un cuerpo (ADR-057).
+    pub fn set_linear_velocity(&mut self, body: BodyId, linvel: Vec3) -> bool {
+        if !is_vec3_valid(linvel) {
+            return false;
+        }
+        let Some(handle) = self.bodies.get(&body).copied() else {
+            return false;
+        };
+        let Some(rigid_body) = self.world.bodies.get_mut(handle) else {
+            return false;
+        };
+        rigid_body.set_linvel(to_vector(linvel), true);
+        true
+    }
+
+    /// Mueve un cuerpo; los kinemáticos por posición usan el próximo paso (ADR-057).
+    pub fn set_position(&mut self, body: BodyId, position: Vec3) -> bool {
+        if !is_vec3_valid(position) {
+            return false;
+        }
+        let Some(handle) = self.bodies.get(&body).copied() else {
+            return false;
+        };
+        let Some(rigid_body) = self.world.bodies.get_mut(handle) else {
+            return false;
+        };
+        if rigid_body.body_type() == RigidBodyType::KinematicPositionBased {
+            rigid_body.set_next_kinematic_translation(to_vector(position));
+        } else {
+            rigid_body.set_translation(to_vector(position), true);
+        }
+        true
+    }
+
+    /// Mueve un cuerpo kinemático por posición al siguiente paso (ADR-057).
+    pub fn set_next_kinematic_position(&mut self, body: BodyId, position: Vec3) -> bool {
+        if !is_vec3_valid(position) {
+            return false;
+        }
+        let Some(handle) = self.bodies.get(&body).copied() else {
+            return false;
+        };
+        let Some(rigid_body) = self.world.bodies.get_mut(handle) else {
+            return false;
+        };
+        if rigid_body.body_type() != RigidBodyType::KinematicPositionBased {
+            return false;
+        }
+        rigid_body.set_next_kinematic_translation(to_vector(position));
+        true
+    }
+
+    /// Bloquea o libera la rotación de un cuerpo (ADR-057).
+    pub fn lock_rotation(&mut self, body: BodyId, locked: bool) -> bool {
+        let Some(handle) = self.bodies.get(&body).copied() else {
+            return false;
+        };
+        let Some(rigid_body) = self.world.bodies.get_mut(handle) else {
+            return false;
+        };
+        rigid_body.lock_rotations(locked, true);
+        true
+    }
+
+    /// Devuelve los colisionadores adjuntos a un cuerpo (ADR-057).
+    #[must_use]
+    pub fn colliders_of(&self, body: BodyId) -> Vec<ColliderId> {
+        self.colliders_by_body
+            .get(&body)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Elimina un colisionador sin borrar su cuerpo (ADR-057).
+    pub fn remove_collider(&mut self, collider: ColliderId) -> bool {
+        let Some(handle) = self.colliders.remove(&collider) else {
+            return false;
+        };
+        self.collider_by_handle.remove(&handle);
+        self.world.remove_collider(handle);
+        for ids in self.colliders_by_body.values_mut() {
+            ids.retain(|id| *id != collider);
+        }
+        true
+    }
+
+    /// Marca o desmarca un colisionador como sensor (ADR-057).
+    pub fn set_collider_sensor(&mut self, collider: ColliderId, sensor: bool) -> bool {
+        let Some(handle) = self.colliders.get(&collider).copied() else {
+            return false;
+        };
+        let Some(shape) = self.world.colliders.get_mut(handle) else {
+            return false;
+        };
+        shape.set_sensor(sensor);
+        if sensor {
+            shape.set_active_events(ActiveEvents::COLLISION_EVENTS);
+        }
+        true
+    }
+
+    /// Activa o desactiva los eventos de colición de un colisionador (ADR-057).
+    pub fn set_collider_events(&mut self, collider: ColliderId, enabled: bool) -> bool {
+        let Some(handle) = self.colliders.get(&collider).copied() else {
+            return false;
+        };
+        let Some(shape) = self.world.colliders.get_mut(handle) else {
+            return false;
+        };
+        let events = if enabled {
+            ActiveEvents::COLLISION_EVENTS
+        } else {
+            ActiveEvents::empty()
+        };
+        shape.set_active_events(events);
+        true
+    }
+
+    /// Extrae los eventos de colición del último `step` (ADR-057).
+    pub fn drain_collision_events(&mut self) -> Vec<CollisionEvent3D> {
+        std::mem::take(&mut self.pending_events)
+    }
+
     /// Avanza la simulación con el `dt` dado, en segundos.
     pub fn step(&mut self, dt: f32) -> Result<(), InvalidTimestep> {
         if !dt.is_finite() || dt <= 0.0 {
             return Err(InvalidTimestep);
         }
         self.world.integration_parameters.dt = dt;
-        self.world.step();
+        self.pending_events.clear();
+        let (force_tx, force_rx) = mpsc::channel();
+        let (tear_tx, tear_rx) = mpsc::channel();
+        let handler = ChannelEventCollector::new(self.collision_sender.clone(), force_tx, tear_tx);
+        self.world.step_with_events(&(), &handler);
+        drop(handler);
+        drop((force_rx, tear_rx));
+
+        while let Ok(event) = self.collision_receiver.try_recv() {
+            let (first_handle, second_handle, started, flags) = match event {
+                CollisionEvent::Started(a, b, flags) => (a, b, true, flags),
+                CollisionEvent::Stopped(a, b, flags) => (a, b, false, flags),
+            };
+            let (Some(first), Some(second)) = (
+                self.collider_by_handle.get(&first_handle).copied(),
+                self.collider_by_handle.get(&second_handle).copied(),
+            ) else {
+                continue;
+            };
+            self.pending_events.push(CollisionEvent3D {
+                first,
+                second,
+                started,
+                sensor: flags.contains(CollisionEventFlags::SENSOR),
+            });
+        }
         Ok(())
     }
 
@@ -659,5 +861,81 @@ mod tests {
         assert_eq!(world.body_count(), 0);
         assert_eq!(world.collider_count(), 0);
         assert!(world.body_state(body).is_none());
+    }
+
+    #[test]
+    fn kinematic_position_velocity_and_rotation_can_be_set() {
+        let mut world = PhysicsWorld3D::new(Vec3::new(0.0, 0.0, 0.0));
+        let body = world
+            .add_body(BodyDesc3D::new(
+                BodyType3D::KinematicPositionBased,
+                Vec3::new(0.0, 0.0, 0.0),
+            ))
+            .unwrap();
+        assert!(world.set_next_kinematic_position(body, Vec3::new(5.0, 1.0, 2.0)));
+        world.step(DT).unwrap();
+        assert_vec3_close(
+            world.body_state(body).unwrap().position,
+            Vec3::new(5.0, 1.0, 2.0),
+            1e-5,
+        );
+        assert!(world.set_position(body, Vec3::new(7.0, 0.0, 0.0)));
+        assert!(world.lock_rotation(body, true));
+        assert!(!world.lock_rotation(BodyId(u64::MAX), true));
+        assert!(!world.set_next_kinematic_position(body, Vec3::new(f32::NAN, 0.0, 0.0)));
+
+        let dynamic = world
+            .add_body(BodyDesc3D::new(
+                BodyType3D::Dynamic,
+                Vec3::new(0.0, 0.0, 0.0),
+            ))
+            .unwrap();
+        assert!(world.set_linear_velocity(dynamic, Vec3::new(1.0, 2.0, 3.0)));
+        assert_vec3_close(
+            world.body_state(dynamic).unwrap().linvel,
+            Vec3::new(1.0, 2.0, 3.0),
+            1e-5,
+        );
+    }
+
+    #[test]
+    fn sensors_emit_collision_events_and_colliders_can_be_removed() {
+        let mut world = PhysicsWorld3D::new(Vec3::new(0.0, 0.0, 0.0));
+        let sensor_body = world
+            .add_body(BodyDesc3D::new(BodyType3D::Fixed, Vec3::new(0.0, 0.0, 0.0)))
+            .unwrap();
+        let sensor = world
+            .add_collider(
+                sensor_body,
+                ColliderDesc3D::new(Shape3D::Ball { radius: 1.0 }).with_sensor(true),
+            )
+            .unwrap();
+        let dynamic_body = world
+            .add_body(BodyDesc3D::new(
+                BodyType3D::Dynamic,
+                Vec3::new(1.0, 0.0, 0.0),
+            ))
+            .unwrap();
+        let solid = world
+            .add_collider(
+                dynamic_body,
+                ColliderDesc3D::new(Shape3D::Ball { radius: 1.0 }).with_collision_events(true),
+            )
+            .unwrap();
+        world.step(DT).unwrap();
+        let events = world.drain_collision_events();
+        assert!(events.iter().any(|event| {
+            event.started
+                && event.sensor
+                && ((event.first == sensor && event.second == solid)
+                    || (event.first == solid && event.second == sensor))
+        }));
+        assert!(world.drain_collision_events().is_empty());
+        assert_eq!(world.colliders_of(dynamic_body), vec![solid]);
+        assert!(world.set_collider_sensor(solid, true));
+        assert!(world.set_collider_events(solid, false));
+        assert!(world.remove_collider(solid));
+        assert!(!world.remove_collider(solid));
+        assert_eq!(world.collider_count(), 1);
     }
 }

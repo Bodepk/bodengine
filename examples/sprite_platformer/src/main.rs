@@ -339,9 +339,10 @@ fn load_game() -> Result<Game, Box<dyn Error>> {
             };
             let body_type = match body {
                 BodyType::Dynamic => BodyType2D::Dynamic,
-                BodyType::Fixed => BodyType2D::Fixed,
-                BodyType::Sensor => continue,
+                // Los sensores son cuerpos fijos con colisionador sensor (ADR-057).
+                BodyType::Fixed | BodyType::Sensor => BodyType2D::Fixed,
             };
+            let is_sensor = *body == BodyType::Sensor;
             let [x, y, _] = entity.transform.translation;
             let body_id = physics
                 .add_body(BodyDesc2D::new(body_type, Vec2::new(x, y)))
@@ -352,10 +353,16 @@ fn load_game() -> Result<Game, Box<dyn Error>> {
                     half_extents: Vec2::new(half_extents[0], half_extents[1]),
                 },
             };
+            let mut desc = ColliderDesc2D::new(physics_shape);
+            if is_sensor {
+                desc = desc.with_sensor(true);
+            }
             let collider = physics
-                .add_collider(body_id, ColliderDesc2D::new(physics_shape))
+                .add_collider(body_id, desc)
                 .ok_or("no se pudo crear el colisionador")?;
             if body_type == BodyType2D::Dynamic {
+                // El sprite no dibuja rotación: impedimos que una esquina gire al jugador.
+                physics.lock_rotation(body_id, true);
                 let half = match shape {
                     SceneShape2D::Ball { radius } => Vec2::new(*radius, *radius),
                     SceneShape2D::Cuboid { half_extents } => {

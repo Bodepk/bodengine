@@ -11,6 +11,9 @@ use std::path::Path;
 
 use lunar_scenes::{Component, Prefab, Scene, SceneEntity, SceneError, Transform};
 
+/// Tope de pasos recordados por pilas (ADR-057); evita crecimiento sin límite.
+pub const MAX_HISTORY: usize = 200;
+
 /// Errores del documento de editor, sin exponer `serde_json` ni `std::io`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditorError {
@@ -169,6 +172,22 @@ impl Snapshot {
     }
 }
 
+/// Apila un snapshot y su etiqueta, descartando la entrada más antigua al
+/// alcanzar [`MAX_HISTORY`]. Las dos pilas quedan siempre alineadas (ADR-057).
+fn push_history(
+    entries: &mut Vec<Snapshot>,
+    labels: &mut Vec<String>,
+    snapshot: Snapshot,
+    label: String,
+) {
+    if entries.len() >= MAX_HISTORY {
+        entries.remove(0);
+        labels.remove(0);
+    }
+    entries.push(snapshot);
+    labels.push(label);
+}
+
 /// Documento editable con selección, criterio de guardado e historial.
 ///
 /// La escena solo se expone por referencia: las mutaciones deben pasar por
@@ -303,8 +322,12 @@ impl EditorDocument {
         self.scene = next;
         self.selection = next_selection;
         self.dirty = true;
-        self.undo.push(before);
-        self.undo_labels.push(command.label().to_owned());
+        push_history(
+            &mut self.undo,
+            &mut self.undo_labels,
+            before,
+            command.label().to_owned(),
+        );
         self.redo.clear();
         self.redo_labels.clear();
         Ok(())
@@ -316,8 +339,8 @@ impl EditorDocument {
             return false;
         };
         let label = self.undo_labels.pop().unwrap_or_default();
-        self.redo.push(Snapshot::from_document(self));
-        self.redo_labels.push(label);
+        let snapshot = Snapshot::from_document(self);
+        push_history(&mut self.redo, &mut self.redo_labels, snapshot, label);
         previous.restore_into(self);
         self.dirty = true;
         true
@@ -329,8 +352,8 @@ impl EditorDocument {
             return false;
         };
         let label = self.redo_labels.pop().unwrap_or_default();
-        self.undo.push(Snapshot::from_document(self));
-        self.undo_labels.push(label);
+        let snapshot = Snapshot::from_document(self);
+        push_history(&mut self.undo, &mut self.undo_labels, snapshot, label);
         next.restore_into(self);
         self.dirty = true;
         true
@@ -686,6 +709,27 @@ mod tests {
         assert_eq!(document.redo_len(), 1);
         assert!(document.redo());
         assert_eq!(document.scene(), &before);
+    }
+
+    #[test]
+    fn history_is_bounded_and_labels_stay_aligned() {
+        let mut document = EditorDocument::new();
+        for _ in 0..MAX_HISTORY + 25 {
+            document
+                .apply(EditorCommand::MaterialEdit)
+                .expect("material edit");
+        }
+        assert_eq!(document.undo_len(), MAX_HISTORY);
+        assert_eq!(document.undo_labels().len(), MAX_HISTORY);
+
+        assert!(document.undo_to(0));
+        assert_eq!(document.undo_len(), 0);
+        assert_eq!(document.redo_len(), MAX_HISTORY);
+        assert_eq!(document.redo_labels().len(), MAX_HISTORY);
+
+        assert!(document.redo_to(0));
+        assert_eq!(document.undo_len(), MAX_HISTORY);
+        assert_eq!(document.undo_labels().len(), MAX_HISTORY);
     }
 
     #[test]

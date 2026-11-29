@@ -6,7 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -446,6 +447,10 @@ impl Scene {
     }
 
     /// Escribe la escena a disco como JSON legible, creando los directorios que falten.
+    ///
+    /// El guardado es atómico (ADR-057): se escribe un temporal en el mismo
+    /// directorio, se sincroniza y se renombra sobre la ruta final. Si algo
+    /// falla, se borra el temporal y el fichero anterior queda intacto.
     pub fn save_to_path<P: AsRef<Path>>(&self, path: P) -> Result<(), SceneError> {
         let path = path.as_ref();
         if let Some(parent) = path.parent()
@@ -454,7 +459,22 @@ impl Scene {
             std::fs::create_dir_all(parent).map_err(|error| SceneError::Io(error.to_string()))?;
         }
         let json = self.to_json()?;
-        std::fs::write(path, json).map_err(|error| SceneError::Io(error.to_string()))
+        let temp = temporary_path_for(path);
+        let io_err = |step: &str, error: std::io::Error| SceneError::Io(format!("{step}: {error}"));
+        let result = (|| -> Result<(), SceneError> {
+            std::fs::write(&temp, &json).map_err(|error| io_err("write", error))?;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&temp)
+                .map_err(|error| io_err("open", error))?;
+            file.sync_all().map_err(|error| io_err("sync", error))?;
+            drop(file);
+            std::fs::rename(&temp, path).map_err(|error| io_err("rename", error))
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result
     }
 
     /// Convierte las barras invertidas de las rutas de assets en `/` y valida el resultado.
@@ -651,6 +671,20 @@ impl Scene {
     }
 }
 
+/// Contador para nombres temporales únicos dentro de un mismo proceso (ADR-057).
+static SAVE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Temporal en el mismo directorio que la escena, para que `rename` sea atómico.
+fn temporary_path_for(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scene.json".to_owned());
+    let sequence = SAVE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = format!(".{}.{}.{}.tmp", name, std::process::id(), sequence);
+    path.with_file_name(temporary)
+}
+
 /// Normaliza el separador de una ruta escrita en Windows al formato de ADR-008.
 #[must_use]
 pub fn normalize_asset_path(path: &str) -> String {
@@ -730,6 +764,33 @@ mod tests {
 
         let loaded = Scene::load_from_path(&path).expect("load scene");
         assert_eq!(loaded, scene);
+
+        std::fs::remove_file(&path).expect("remove scene");
+    }
+
+    #[test]
+    fn saving_over_an_existing_scene_leaves_no_temporary_files() {
+        let path = temp_scene_path();
+        let mut scene = sample_scene();
+        scene.save_to_path(&path).expect("save scene");
+        scene.name = Some("Segundo".to_owned());
+        scene.save_to_path(&path).expect("save scene again");
+
+        let loaded = Scene::load_from_path(&path).expect("load scene");
+        assert_eq!(loaded.name.as_deref(), Some("Segundo"));
+        let prefix = format!(
+            ".{}",
+            path.file_name().expect("file name").to_string_lossy()
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().expect("parent"))
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(&prefix) && name.ends_with(".tmp")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "temporales: {leftovers:?}");
 
         std::fs::remove_file(&path).expect("remove scene");
     }

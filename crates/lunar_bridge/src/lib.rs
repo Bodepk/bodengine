@@ -66,6 +66,9 @@ pub struct Engine {
     collider_ids3d: HashMap<ColliderId3D, u64>,
     next_body3d: u64,
     next_collider3d: u64,
+    /// Eventos de colisión pendientes, con ids públicos de la bridge (ADR-057).
+    collision_events_2d: Vec<ffi::CollisionEventCpp>,
+    collision_events_3d: Vec<ffi::CollisionEventCpp>,
     assets_dir: PathBuf,
     images: ImageStore,
     image_ids: HashMap<u64, ImageHandle>,
@@ -723,7 +726,9 @@ impl Engine {
     fn add_body(&mut self, kind: u8, x: f32, y: f32) -> u64 {
         let body_type = match kind {
             1 => BodyType2D::Dynamic,
-            2 => BodyType2D::Fixed,
+            // `Sensor` (3) se crea como cuerpo fijo; la condición de sensor se
+            // aplica al colisionador con `set_collider_sensor` (ADR-057).
+            2 | 3 => BodyType2D::Fixed,
             4 => BodyType2D::KinematicPositionBased,
             _ => return 0,
         };
@@ -763,6 +768,77 @@ impl Engine {
         public_id
     }
 
+    /// Elimina un cuerpo y sus colisionadores (ADR-057).
+    fn remove_body(&mut self, body: u64) -> bool {
+        let Some(id) = self.bodies.remove(&body) else {
+            return false;
+        };
+        for collider in self.physics.colliders_of(id) {
+            if let Some(public) = self.collider_ids.remove(&collider) {
+                self.colliders.remove(&public);
+            }
+        }
+        self.physics.remove_body(id)
+    }
+
+    /// Elimina un colisionador sin borrar su cuerpo (ADR-057).
+    fn remove_collider(&mut self, collider: u64) -> bool {
+        let Some(id) = self.colliders.remove(&collider) else {
+            return false;
+        };
+        self.collider_ids.remove(&id);
+        self.physics.remove_collider(id)
+    }
+
+    /// Fija la velocidad lineal de un cuerpo (ADR-057).
+    fn set_linear_velocity(&mut self, body: u64, vx: f32, vy: f32) -> bool {
+        let Some(id) = self.bodies.get(&body).copied() else {
+            return false;
+        };
+        self.physics.set_linear_velocity(id, Vec2::new(vx, vy))
+    }
+
+    /// Mueve un cuerpo; los kinemáticos usan la posición del siguiente paso (ADR-057).
+    fn set_position(&mut self, body: u64, x: f32, y: f32) -> bool {
+        let Some(id) = self.bodies.get(&body).copied() else {
+            return false;
+        };
+        self.physics.set_position(id, Vec2::new(x, y))
+    }
+
+    /// Mueve un cuerpo kinemático por posición al siguiente paso (ADR-057).
+    fn set_next_kinematic_position(&mut self, body: u64, x: f32, y: f32) -> bool {
+        let Some(id) = self.bodies.get(&body).copied() else {
+            return false;
+        };
+        self.physics
+            .set_next_kinematic_position(id, Vec2::new(x, y))
+    }
+
+    /// Bloquea o libera la rotación de un cuerpo (ADR-057).
+    fn lock_rotation(&mut self, body: u64, locked: bool) -> bool {
+        let Some(id) = self.bodies.get(&body).copied() else {
+            return false;
+        };
+        self.physics.lock_rotation(id, locked)
+    }
+
+    /// Marca o desmarca un colisionador como sensor (ADR-057).
+    fn set_collider_sensor(&mut self, collider: u64, sensor: bool) -> bool {
+        let Some(id) = self.colliders.get(&collider).copied() else {
+            return false;
+        };
+        self.physics.set_collider_sensor(id, sensor)
+    }
+
+    /// Activa o desactiva los eventos de colición (ADR-057).
+    fn set_collider_events(&mut self, collider: u64, enabled: bool) -> bool {
+        let Some(id) = self.colliders.get(&collider).copied() else {
+            return false;
+        };
+        self.physics.set_collider_events(id, enabled)
+    }
+
     fn body_state(&self, body: u64) -> ffi::BodyState {
         let Some(id) = self.bodies.get(&body) else {
             return ffi::BodyState::default();
@@ -777,6 +853,37 @@ impl Engine {
             vx: state.linvel.x,
             vy: state.linvel.y,
         }
+    }
+
+    /// Estado 2D con rotación, sin alterar el POD `BodyState` original (ADR-057).
+    fn body_state2d(&self, body: u64) -> ffi::BodyState2DCpp {
+        let Some(id) = self.bodies.get(&body).copied() else {
+            return ffi::BodyState2DCpp::default();
+        };
+        let Some(state) = self.physics.body_state(id) else {
+            return ffi::BodyState2DCpp::default();
+        };
+        ffi::BodyState2DCpp {
+            valid: true,
+            x: state.position.x,
+            y: state.position.y,
+            rotation: state.rotation,
+            vx: state.linvel.x,
+            vy: state.linvel.y,
+        }
+    }
+
+    /// Número de eventos de colisión 2D del último paso (ADR-057).
+    fn collision_event_count2d(&self) -> u32 {
+        self.collision_events_2d.len() as u32
+    }
+
+    /// Evento de colisión 2D por índice; devuelve un POD vacío si el índice es inválido.
+    fn collision_event2d(&self, index: u32) -> ffi::CollisionEventCpp {
+        self.collision_events_2d
+            .get(index as usize)
+            .copied()
+            .unwrap_or_default()
     }
 
     fn apply_impulse(&mut self, body: u64, x: f32, y: f32) -> bool {
@@ -809,7 +916,22 @@ impl Engine {
     }
 
     fn step_physics(&mut self, dt: f32) -> bool {
-        self.physics.step(dt).is_ok()
+        if self.physics.step(dt).is_err() {
+            self.collision_events_2d.clear();
+            return false;
+        }
+        self.collision_events_2d = self
+            .physics
+            .drain_collision_events()
+            .into_iter()
+            .map(|event| ffi::CollisionEventCpp {
+                first: self.collider_ids.get(&event.first).copied().unwrap_or(0),
+                second: self.collider_ids.get(&event.second).copied().unwrap_or(0),
+                started: event.started,
+                sensor: event.sensor,
+            })
+            .collect();
+        true
     }
 
     fn set_gravity3d(&mut self, x: f32, y: f32, z: f32) {
@@ -822,7 +944,8 @@ impl Engine {
         let body_type = match kind {
             1 => BodyType3D::Dynamic,
             2 => BodyType3D::Fixed,
-            3 => BodyType3D::KinematicPositionBased,
+            // 3 es el valor histórico del SDK; 4 coincide con `game.h` (ADR-057).
+            3 | 4 => BodyType3D::KinematicPositionBased,
             _ => return 0,
         };
         if ![x, y, z].iter().all(|value| value.is_finite()) {
@@ -880,6 +1003,91 @@ impl Engine {
         public_id
     }
 
+    /// Elimina un cuerpo 3D y sus colisionadores (ADR-057).
+    fn remove_body3d(&mut self, body: u64) -> bool {
+        let Some(id) = self.bodies3d.remove(&body) else {
+            return false;
+        };
+        for collider in self.physics3d.colliders_of(id) {
+            if let Some(public) = self.collider_ids3d.remove(&collider) {
+                self.colliders3d.remove(&public);
+            }
+        }
+        self.physics3d.remove_body(id)
+    }
+
+    /// Elimina un colisionador 3D sin borrar su cuerpo (ADR-057).
+    fn remove_collider3d(&mut self, collider: u64) -> bool {
+        let Some(id) = self.colliders3d.remove(&collider) else {
+            return false;
+        };
+        self.collider_ids3d.remove(&id);
+        self.physics3d.remove_collider(id)
+    }
+
+    /// Fija la velocidad lineal de un cuerpo 3D (ADR-057).
+    fn set_linear_velocity3d(&mut self, body: u64, vx: f32, vy: f32, vz: f32) -> bool {
+        let Some(id) = self.bodies3d.get(&body).copied() else {
+            return false;
+        };
+        self.physics3d
+            .set_linear_velocity(id, Vec3::new(vx, vy, vz))
+    }
+
+    /// Mueve un cuerpo 3D; los kinemáticos usan el próximo paso (ADR-057).
+    fn set_position3d(&mut self, body: u64, x: f32, y: f32, z: f32) -> bool {
+        let Some(id) = self.bodies3d.get(&body).copied() else {
+            return false;
+        };
+        self.physics3d.set_position(id, Vec3::new(x, y, z))
+    }
+
+    /// Mueve un cuerpo cinemático 3D al siguiente paso (ADR-057).
+    fn set_next_kinematic_position3d(&mut self, body: u64, x: f32, y: f32, z: f32) -> bool {
+        let Some(id) = self.bodies3d.get(&body).copied() else {
+            return false;
+        };
+        self.physics3d
+            .set_next_kinematic_position(id, Vec3::new(x, y, z))
+    }
+
+    /// Bloquea o libera la rotación de un cuerpo 3D (ADR-057).
+    fn lock_rotation3d(&mut self, body: u64, locked: bool) -> bool {
+        let Some(id) = self.bodies3d.get(&body).copied() else {
+            return false;
+        };
+        self.physics3d.lock_rotation(id, locked)
+    }
+
+    /// Marca o desmarca un colisionador 3D como sensor (ADR-057).
+    fn set_collider_sensor3d(&mut self, collider: u64, sensor: bool) -> bool {
+        let Some(id) = self.colliders3d.get(&collider).copied() else {
+            return false;
+        };
+        self.physics3d.set_collider_sensor(id, sensor)
+    }
+
+    /// Activa o desactiva los eventos de colición 3D (ADR-057).
+    fn set_collider_events3d(&mut self, collider: u64, enabled: bool) -> bool {
+        let Some(id) = self.colliders3d.get(&collider).copied() else {
+            return false;
+        };
+        self.physics3d.set_collider_events(id, enabled)
+    }
+
+    /// Número de eventos de colisión 3D del último paso (ADR-057).
+    fn collision_event_count3d(&self) -> u32 {
+        self.collision_events_3d.len() as u32
+    }
+
+    /// Evento de colisión 3D por índice; POD vacío si el índice es inválido.
+    fn collision_event3d(&self, index: u32) -> ffi::CollisionEventCpp {
+        self.collision_events_3d
+            .get(index as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
     fn body_state3d(&self, body: u64) -> ffi::BodyState3DCpp {
         let Some(id) = self.bodies3d.get(&body).copied() else {
             return ffi::BodyState3DCpp::default();
@@ -935,7 +1143,22 @@ impl Engine {
     }
 
     fn step_physics3d(&mut self, dt: f32) -> bool {
-        self.physics3d.step(dt).is_ok()
+        if self.physics3d.step(dt).is_err() {
+            self.collision_events_3d.clear();
+            return false;
+        }
+        self.collision_events_3d = self
+            .physics3d
+            .drain_collision_events()
+            .into_iter()
+            .map(|event| ffi::CollisionEventCpp {
+                first: self.collider_ids3d.get(&event.first).copied().unwrap_or(0),
+                second: self.collider_ids3d.get(&event.second).copied().unwrap_or(0),
+                started: event.started,
+                sensor: event.sensor,
+            })
+            .collect();
+        true
     }
 
     fn load_gltf(&mut self, asset: &str) -> u64 {
@@ -1483,6 +1706,8 @@ fn new_with_config(config: CoreEngineConfig, assets_dir: PathBuf) -> Box<Engine>
         collider_ids3d: HashMap::new(),
         next_body3d: 1,
         next_collider3d: 1,
+        collision_events_2d: Vec::new(),
+        collision_events_3d: Vec::new(),
         assets_dir,
         images: ImageStore::new(),
         image_ids: HashMap::new(),
@@ -1700,6 +1925,7 @@ mod ffi {
         half_y: f32,
     }
 
+    /// POD original de física 2D; se conserva sin cambios por ABI (ADR-057).
     #[derive(Debug, Default, Clone, Copy, PartialEq)]
     struct BodyState {
         valid: bool,
@@ -1707,6 +1933,26 @@ mod ffi {
         y: f32,
         vx: f32,
         vy: f32,
+    }
+
+    /// Estado 2D ampliado con rotación en radianes; nuevo símbolo, sin tocar `BodyState`.
+    #[derive(Debug, Default, Clone, Copy, PartialEq)]
+    struct BodyState2DCpp {
+        valid: bool,
+        x: f32,
+        y: f32,
+        rotation: f32,
+        vx: f32,
+        vy: f32,
+    }
+
+    /// Evento de colisión con colisionadores públicos de esta bridge (ADR-057).
+    #[derive(Debug, Default, Clone, Copy, PartialEq)]
+    struct CollisionEventCpp {
+        first: u64,
+        second: u64,
+        started: bool,
+        sensor: bool,
     }
 
     #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -1829,7 +2075,18 @@ mod ffi {
         fn set_gravity(self: &mut Engine, x: f32, y: f32);
         fn add_body(self: &mut Engine, kind: u8, x: f32, y: f32) -> u64;
         fn add_collider(self: &mut Engine, body: u64, shape: u8, half_x: f32, half_y: f32) -> u64;
+        fn remove_body(self: &mut Engine, body: u64) -> bool;
+        fn remove_collider(self: &mut Engine, collider: u64) -> bool;
+        fn set_linear_velocity(self: &mut Engine, body: u64, vx: f32, vy: f32) -> bool;
+        fn set_position(self: &mut Engine, body: u64, x: f32, y: f32) -> bool;
+        fn set_next_kinematic_position(self: &mut Engine, body: u64, x: f32, y: f32) -> bool;
+        fn lock_rotation(self: &mut Engine, body: u64, locked: bool) -> bool;
+        fn set_collider_sensor(self: &mut Engine, collider: u64, sensor: bool) -> bool;
+        fn set_collider_events(self: &mut Engine, collider: u64, enabled: bool) -> bool;
         fn body_state(self: &Engine, body: u64) -> BodyState;
+        fn body_state2d(self: &Engine, body: u64) -> BodyState2DCpp;
+        fn collision_event_count2d(self: &Engine) -> u32;
+        fn collision_event2d(self: &Engine, index: u32) -> CollisionEventCpp;
         fn apply_impulse(self: &mut Engine, body: u64, x: f32, y: f32) -> bool;
         fn cast_ray(
             self: &Engine,
@@ -1851,7 +2108,23 @@ mod ffi {
             half_y: f32,
             half_z: f32,
         ) -> u64;
+        fn remove_body3d(self: &mut Engine, body: u64) -> bool;
+        fn remove_collider3d(self: &mut Engine, collider: u64) -> bool;
+        fn set_linear_velocity3d(self: &mut Engine, body: u64, vx: f32, vy: f32, vz: f32) -> bool;
+        fn set_position3d(self: &mut Engine, body: u64, x: f32, y: f32, z: f32) -> bool;
+        fn set_next_kinematic_position3d(
+            self: &mut Engine,
+            body: u64,
+            x: f32,
+            y: f32,
+            z: f32,
+        ) -> bool;
+        fn lock_rotation3d(self: &mut Engine, body: u64, locked: bool) -> bool;
+        fn set_collider_sensor3d(self: &mut Engine, collider: u64, sensor: bool) -> bool;
+        fn set_collider_events3d(self: &mut Engine, collider: u64, enabled: bool) -> bool;
         fn body_state3d(self: &Engine, body: u64) -> BodyState3DCpp;
+        fn collision_event_count3d(self: &Engine) -> u32;
+        fn collision_event3d(self: &Engine, index: u32) -> CollisionEventCpp;
         fn apply_impulse3d(self: &mut Engine, body: u64, x: f32, y: f32, z: f32) -> bool;
         #[allow(clippy::too_many_arguments)]
         fn cast_ray3d(
@@ -2254,6 +2527,100 @@ mod tests {
         assert!(!engine.body_state(999).valid);
         assert!(engine.apply_impulse(body, 1.0, 0.0));
         assert!(!engine.apply_impulse(999, 1.0, 0.0));
+    }
+
+    #[test]
+    fn physics_operations_are_exposed_without_changing_existing_pods() {
+        let mut engine = new_engine(config());
+        engine.set_gravity(0.0, 0.0);
+        let body = engine.add_body(4, 0.0, 0.0);
+        assert_ne!(body, 0);
+        assert!(engine.set_next_kinematic_position(body, 5.0, 0.0));
+        assert!(engine.step_physics(1.0 / 60.0));
+        assert!((4.99..5.01).contains(&engine.body_state(body).x));
+        assert!(engine.set_position(body, 7.0, 0.0));
+        assert!(engine.lock_rotation(body, true));
+        assert!(!engine.body_state2d(999).valid);
+        assert!(!engine.set_linear_velocity(999, 0.0, 0.0));
+        assert!(!engine.set_next_kinematic_position(999, 0.0, 0.0));
+
+        // La velocidad se comprueba en un cuerpo dinámico: los cinématicos por
+        // posición derivan su velocidad del desplazamiento, no de `set_linvel`.
+        let dynamic = engine.add_body(1, 0.0, 0.0);
+        assert!(engine.set_linear_velocity(dynamic, 2.0, 3.0));
+        assert!((1.99..2.01).contains(&engine.body_state2d(dynamic).vx));
+        assert!(engine.lock_rotation(dynamic, true));
+        assert!(engine.remove_body(dynamic));
+
+        let collider = engine.add_collider(body, 1, 1.0, 1.0);
+        assert_ne!(collider, 0);
+        assert!(engine.set_collider_sensor(collider, true));
+        assert!(engine.set_collider_events(collider, true));
+        assert!(!engine.set_collider_sensor(999, true));
+        assert!(engine.remove_collider(collider));
+        assert!(!engine.remove_collider(collider));
+        assert!(engine.remove_body(body));
+        assert!(!engine.remove_body(body));
+        assert!(!engine.body_state(body).valid);
+    }
+
+    #[test]
+    fn collision_events_use_bridge_collider_ids() {
+        let mut engine = new_engine(config());
+        engine.set_gravity(0.0, 0.0);
+        let sensor_body = engine.add_body(3, 0.0, 0.0);
+        let sensor = engine.add_collider(sensor_body, 1, 1.0, 1.0);
+        assert!(engine.set_collider_sensor(sensor, true));
+        // Rapier no forma pares entre dos cuerpos fijos: el segundo es dinámico.
+        let other_body = engine.add_body(1, 1.0, 0.0);
+        let other = engine.add_collider(other_body, 1, 1.0, 1.0);
+        assert!(engine.set_collider_events(other, true));
+
+        assert!(engine.step_physics(1.0 / 60.0));
+        let count = engine.collision_event_count2d();
+        assert!(count > 0);
+        let event = (0..count)
+            .map(|index| engine.collision_event2d(index))
+            .find(|event| event.sensor && event.started)
+            .expect("evento de sensor");
+        assert!(
+            (event.first == sensor && event.second == other)
+                || (event.first == other && event.second == sensor)
+        );
+        assert!(
+            !engine.collision_event2d(count).started && !engine.collision_event2d(count).sensor
+        );
+        // Los eventos pertenecen al último paso: sin un nuevo contacto no se repiten.
+        engine.step_physics(1.0 / 60.0);
+        assert_eq!(engine.collision_event_count2d(), 0);
+    }
+
+    #[test]
+    fn physics3d_operations_are_exposed_without_changing_existing_pods() {
+        let mut engine = new_engine(config());
+        let body = engine.add_body3d(4, 0.0, 0.0, 0.0);
+        assert_ne!(body, 0);
+        assert!(engine.set_position3d(body, 1.0, 2.0, 3.0));
+        assert!(engine.set_next_kinematic_position3d(body, 4.0, 5.0, 6.0));
+        assert!(engine.step_physics3d(1.0 / 60.0));
+        assert!((3.99..4.01).contains(&engine.body_state3d(body).x));
+        assert!(engine.set_linear_velocity3d(body, 1.0, 2.0, 3.0));
+        assert!(engine.lock_rotation3d(body, true));
+        assert!(!engine.set_linear_velocity3d(999, 0.0, 0.0, 0.0));
+        assert!(!engine.set_next_kinematic_position3d(999, 0.0, 0.0, 0.0));
+
+        let collider = engine.add_collider3d(body, 1, 1.0, 1.0, 1.0);
+        assert_ne!(collider, 0);
+        assert!(engine.set_collider_sensor3d(collider, true));
+        assert!(engine.set_collider_events3d(collider, true));
+        assert!(!engine.set_collider_sensor3d(999, true));
+        assert_eq!(engine.collision_event_count3d(), 0);
+        assert!(!engine.collision_event3d(0).started);
+        assert!(engine.remove_collider3d(collider));
+        assert!(!engine.remove_collider3d(collider));
+        assert!(engine.remove_body3d(body));
+        assert!(!engine.remove_body3d(body));
+        assert!(!engine.body_state3d(body).valid);
     }
 
     #[test]

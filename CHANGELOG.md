@@ -9,6 +9,8 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - ADR-054: `InputState::edge_epoch()` y `clear_edges()` para distinguir flancos nuevos de pendientes, y callbacks aditivos `PlatformApp::on_cursor_left()` y `on_focus_lost()` sin cambios en la ABI `0.2.0`.
 - ADR-055: `AudioPlayer::prune_finished()` para retirar reproducciones terminadas; los ids públicos de la bridge se podan en cada frame.
 - ADR-056/H-04: `lunar_ecs::World` expone `insert_resource`, `get_resource` y `get_resource_mut`; `InputState` y el nuevo `lunar_core::Time` son recursos del `World`, y `minimal_game` incluye un sistema ECS que los consume.
+- ADR-057/H-05: `PhysicsWorld2D`/`PhysicsWorld3D` exponen `set_linear_velocity`, `set_position`, `set_next_kinematic_position`, `lock_rotation`, `remove_collider`, `colliders_of`, sensores, eventos de colición y `drain_collision_events`; la bridge C++ añade símbolos nuevos (borrado de cuerpos y colisionadores, movimiento, sensores y consulta de eventos) sin tocar los POD ni las firmas existentes.
+- ADR-057/M-07: `Scene::save_to_path` escribe a un temporal del mismo directorio, sincroniza y renombra de forma atómica; `EditorDocument::MAX_HISTORY` acota undo/redo y sus etiquetas a 200 pasos.
 - Textos completos `LICENSE-MIT` y `LICENSE-APACHE` en la raíz, acordes con la licencia declarada en `Cargo.toml` (B-01).
 - El editor gráfico pide confirmación antes de descartar cambios sin guardar al crear una escena nueva o abrir otra, con opciones de guardar, no guardar o cancelar.
 - «Guardar como» en la barra de herramientas y desplegable de escenas recientes (hasta ocho rutas), persistido como texto plano en el directorio de configuración del usuario sin dependencias nuevas.
@@ -60,6 +62,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - El contador de entidades pasa de la barra superior a la barra de estado (`Listo · N entidad(es)`) y el título «Lunar Editor» deja de repetirse junto a «Archivo».
 - `AudioPlayer::set_volume` toma `&mut self` y guarda el volumen por reproducción (ADR-055); la ABI de `lunar_bridge` no cambia.
 - `Engine::input_mut()` devuelve `Mut<'_, InputState>` del recurso ECS y `Engine::input()` deja de ser `const` (ADR-056); los llamadores que guardan el resultado mutable deben declararlo `mut`.
+- `EditorDocument` descarta la entrada más antigua al superar 200 comandos (ADR-057); `undo_len`, `redo_len` y las etiquetas siguen alineadas.
 - `show_grid3d` y `show_colliders` se guardan en `settings.txt` junto al resto de preferencias de visualización del editor.
 
 ### Corregido
@@ -70,6 +73,8 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - M-06: al perder el foco se liberan teclas y botones registrados y se invalidan flancos y cursor; `CursorLeft` también invalida el cursor. Escape sigue cerrando el bucle y `Key` no se amplía en este lote.
 - H-03: los sprites se agrupan por tramos consecutivos, así que `[A, B, A]` conserva su orden de dibujo; los vectores de vértices y lotes se reutilizan entre frames.
 - M-01/M-02: el volumen efectivo es `maestro × volumen de la reproducción` en lugar de pisarse, los bytes WAV se comparten con `Arc` y las reproducciones terminadas se podan también en la bridge.
+- H-05: el plataformas bloquea la rotación del jugador y crea los `BodyType::Sensor` como cuerpo fijo con colisionador sensor, en lugar de ignorarlos (ADR-057).
+- M-07: guardar una escena ya no trunca el fichero antes de escribir; un fallo deja intacta la versión anterior y no deja temporales.
 - La cabecera de cada clip de animación mantiene su estado abierto al renombrar el clip, usando un id estable en lugar del título dinámico.
 - Las entidades sin asset cargado vuelven a ser seleccionables y arrastrables en el lienzo, con un cuerpo de 1×1 unidades antes de escala.
 - El explorador de escenas ya no se queda atrapado en `examples`: parte de una ruta absoluta, «Subir» llega hasta la raíz y la vista «Equipo» lista las unidades disponibles.
