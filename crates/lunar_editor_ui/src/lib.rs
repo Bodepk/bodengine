@@ -38,6 +38,7 @@ mod timeline;
 mod tools;
 mod validation;
 mod view3d;
+mod viewport_bar;
 
 use std::path::PathBuf;
 

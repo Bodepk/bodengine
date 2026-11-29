@@ -76,6 +76,7 @@ fn app_at(size: Vec2) -> (Context, EditorApp) {
     app.path = std::env::temp_dir().join(format!("lunar_audit_{}.json", std::process::id()));
     app.document = EditorDocument::new();
     app.view_mode = ViewMode::ThreeD;
+    app.shading_mode = ShadingMode::Wireframe;
     app.show_grid3d = true;
     app.set_status("");
     let _ = size;
@@ -100,16 +101,34 @@ fn the_full_editor_draws_every_main_surface_at_supported_sizes() {
             "Inspector",
             "Consola",
             "Listo",
-            "Vista 3D",
-            "Sombreado",
             "2D",
             "3D",
+            "Vista 3D",
+            "Sombreado",
             "Rejilla",
             "Colisionadores",
+            "Material:",
+            "Luces:",
+            "Global (Q)",
+            "Local (Q)",
+            "Restablecer cámara",
+            "?",
+            "▶ Play",
         ] {
             assert!(
                 has_text(&output, expected),
                 "falta '{expected}' en {size:?}"
+            );
+        }
+        for obsolete in [
+            "Derecho orbitar",
+            "Arrastra los ejes del grupo para trasladar",
+            "Rotar/escalar desde el inspector",
+            "W mover ·",
+        ] {
+            assert!(
+                !has_text(&output, obsolete),
+                "sobra texto de guía '{obsolete}' en {size:?}"
             );
         }
         assert!(
@@ -137,8 +156,23 @@ fn the_2d_canvas_also_offers_the_3d_switch() {
     let (ctx, mut app) = app_at(size);
     app.view_mode = ViewMode::TwoD;
     let output = render(&mut app, &ctx, size);
-    for expected in ["Zoom", "Herramienta", "2D", "3D", "Col"] {
+    for expected in [
+        "2D",
+        "3D",
+        "Rejilla",
+        "Col",
+        "Snap 0.25 / 15°",
+        "Zoom ",
+        "Herramienta:",
+        "Global (Q)",
+        "Local (Q)",
+        "?",
+        "▶ Play",
+    ] {
         assert!(has_text(&output, expected), "falta '{expected}' en 2D");
+    }
+    for obsolete in ["W mover ·", "F encuadrar"] {
+        assert!(!has_text(&output, obsolete), "sobra '{obsolete}' en 2D");
     }
 }
 
@@ -197,10 +231,11 @@ fn all_milestone_windows_open_together_without_panics() {
         "Historial de estado",
         "Cubo 1",
         "Luz 3D 2",
-        "Entorno:",
-        "Luces: 1",
     ] {
         assert!(has_text(&output, expected), "falta la ventana '{expected}'");
+    }
+    for expected in ["Entorno:", "?", "▶ Play"] {
+        assert!(has_text(&output, expected), "falta '{expected}' en 3D");
     }
 }
 

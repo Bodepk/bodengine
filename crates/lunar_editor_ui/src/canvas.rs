@@ -96,18 +96,18 @@ pub(crate) enum CanvasDrag {
 
 /// Conmutador 2D/3D compartido por las dos barras del panel central.
 pub(crate) fn view_mode_switch(app: &mut EditorApp, ui: &mut Ui) {
-    if ui
-        .selectable_label(app.view_mode == ViewMode::TwoD, ViewMode::TwoD.label())
-        .clicked()
-        && set_view_mode(app, ViewMode::TwoD)
-    {
+    let two_d = ui.selectable_label(app.view_mode == ViewMode::TwoD, ViewMode::TwoD.label());
+    app.viewport_hint
+        .hover(&two_d, format!("Vista 2D · zoom {:.0}", app.zoom));
+    if two_d.clicked() && set_view_mode(app, ViewMode::TwoD) {
         app.save_settings();
     }
-    if ui
-        .selectable_label(app.view_mode == ViewMode::ThreeD, ViewMode::ThreeD.label())
-        .clicked()
-        && set_view_mode(app, ViewMode::ThreeD)
-    {
+    let three_d = ui.selectable_label(app.view_mode == ViewMode::ThreeD, ViewMode::ThreeD.label());
+    app.viewport_hint.hover(
+        &three_d,
+        format!("Vista 3D · distancia {:.1}", app.camera3d.distance),
+    );
+    if three_d.clicked() && set_view_mode(app, ViewMode::ThreeD) {
         app.save_settings();
     }
 }
@@ -125,33 +125,64 @@ fn set_view_mode(app: &mut EditorApp, mode: ViewMode) -> bool {
 
 pub(crate) fn canvas_ui(app: &mut EditorApp, ui: &mut Ui) {
     let mut preferences_changed = false;
-    ui.horizontal(|ui| {
-        preferences_changed |= ui.checkbox(&mut app.show_grid, "Rejilla").changed();
-        preferences_changed |= ui
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        view_mode_switch(app, ui);
+        let grid = ui.toggle_value(&mut app.show_grid, "Rejilla");
+        app.viewport_hint.hover(
+            &grid,
+            format!(
+                "Rejilla 2D: {}",
+                if app.show_grid { "activada" } else { "desactivada" }
+            ),
+        );
+        preferences_changed |= grid.changed();
+        let colliders = ui
             .toggle_value(&mut app.show_colliders, "Col")
-            .on_hover_text("Mostrar colisionadores en ambos viewports (ADR-053)")
-            .changed();
-        preferences_changed |= ui.checkbox(&mut app.snap, "Snap 0.25 / 15°").changed();
+            .on_hover_text("Mostrar colisionadores en ambos viewports (ADR-053)");
+        app.viewport_hint.hover(
+            &colliders,
+            format!(
+                "Colisionadores: {} (ADR-053)",
+                if app.show_colliders {
+                    "visibles"
+                } else {
+                    "ocultos"
+                }
+            ),
+        );
+        preferences_changed |= colliders.changed();
+        let snap = ui.toggle_value(&mut app.snap, "Snap 0.25 / 15°");
+        app.viewport_hint.hover(
+            &snap,
+            format!(
+                "Snap 0.25 / 15°: {}",
+                if app.snap { "activado" } else { "desactivado" }
+            ),
+        );
+        preferences_changed |= snap.changed();
         ui.label(format!("Zoom {:.0}", app.zoom));
         ui.label(format!("Herramienta: {}", app.transform_mode.label()));
         ui.separator();
-        if ui
-            .selectable_label(app.transform_space == TransformSpace::Global, "Global (Q)")
-            .clicked()
-        {
-            app.transform_space = TransformSpace::Global;
-            preferences_changed = true;
-        }
-        if ui
-            .selectable_label(app.transform_space == TransformSpace::Local, "Local (Q)")
-            .clicked()
-        {
-            app.transform_space = TransformSpace::Local;
-            preferences_changed = true;
+        for (space, label, hint) in [
+            (TransformSpace::Global, "Global (Q)", "Espacio global (Q)"),
+            (TransformSpace::Local, "Local (Q)", "Espacio local (Q)"),
+        ] {
+            let response = ui.selectable_label(app.transform_space == space, label);
+            app.viewport_hint.hover(&response, hint);
+            if response.clicked() {
+                app.transform_space = space;
+                preferences_changed = true;
+            }
         }
         ui.separator();
-        ui.label(
-            "W mover · E rotar · R escalar · Q espacio · F encuadrar · rueda zoom · derecho paneo",
+        crate::viewport_bar::help(
+            app,
+            ui,
+            format!(
+                "Zoom {:.0} · W mover · E rotar · R escalar · Q espacio · F encuadrar · rueda zoom · derecho paneo",
+                app.zoom
+            ),
         );
         if app.play_state != PlayState::Stopped {
             ui.label(format!(
@@ -160,28 +191,7 @@ pub(crate) fn canvas_ui(app: &mut EditorApp, ui: &mut Ui) {
                 app.play_state.label()
             ));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if app.play_state != PlayState::Stopped && ui.button("■ Stop").clicked() {
-                app.stop_play();
-            }
-            match app.play_state {
-                PlayState::Stopped => {
-                    if ui.button("▶ Play").clicked() {
-                        app.play();
-                    }
-                }
-                PlayState::Playing => {
-                    if ui.button("⏸ Pausa").clicked() {
-                        app.toggle_pause();
-                    }
-                }
-                PlayState::Paused => {
-                    if ui.button("▶ Reanudar").clicked() {
-                        app.toggle_pause();
-                    }
-                }
-            }
-        });
+        crate::viewport_bar::play_controls(app, ui);
     });
     if preferences_changed {
         app.save_settings();
@@ -242,6 +252,7 @@ pub(crate) fn canvas_ui(app: &mut EditorApp, ui: &mut Ui) {
         handle_pointer(app, ui, &response, rect, view, pointer, &items);
         commit_drag(app, ui, &items);
     }
+    app.viewport_hint.paint(ui, rect);
 }
 
 fn paint_grid(ui: &mut Ui, rect: Rect, view: View) {
@@ -975,10 +986,31 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(texts.iter().any(|text| text == "2D"), "{texts:?}");
-        assert!(texts.iter().any(|text| text == "3D"), "{texts:?}");
-        assert!(texts.iter().any(|text| text == "Global (Q)"), "{texts:?}");
-        assert!(texts.iter().any(|text| text == "Local (Q)"), "{texts:?}");
+        for expected in [
+            "2D",
+            "3D",
+            "Rejilla",
+            "Col",
+            "Snap 0.25 / 15°",
+            "Global (Q)",
+            "Local (Q)",
+            "?",
+            "▶ Play",
+        ] {
+            assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+        }
+        assert!(
+            texts.iter().any(|text| text.starts_with("Zoom ")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.starts_with("Herramienta: ")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("W mover ·")),
+            "{texts:?}"
+        );
     }
 
     #[test]

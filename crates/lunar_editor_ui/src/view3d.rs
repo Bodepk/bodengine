@@ -982,22 +982,42 @@ fn handle_camera(app: &mut EditorApp, ui: &mut Ui, rect: Rect, response: &egui::
 /// Dibuja el panel central cuando el modo 3D está activo.
 pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
         ui.label("Vista 3D");
-        if ui
-            .checkbox(&mut app.show_grid3d, "Rejilla")
-            .on_hover_text("Mostrar u ocultar la rejilla finita del suelo")
-            .changed()
-        {
+        crate::canvas::view_mode_switch(app, ui);
+        let grid = ui.toggle_value(&mut app.show_grid3d, "Rejilla");
+        app.viewport_hint.hover(
+            &grid,
+            format!(
+                "Rejilla 3D: {}",
+                if app.show_grid3d {
+                    "activada"
+                } else {
+                    "desactivada"
+                }
+            ),
+        );
+        if grid.changed() {
             app.save_settings();
         }
-        if ui
-            .checkbox(&mut app.show_colliders, "Colisionadores")
-            .on_hover_text("Mostrar las envolventes de los colisionadores (ADR-053)")
-            .changed()
-        {
+        let colliders = ui
+            .toggle_value(&mut app.show_colliders, "Colisionadores")
+            .on_hover_text("Mostrar las envolventes de los colisionadores (ADR-053)");
+        app.viewport_hint.hover(
+            &colliders,
+            format!(
+                "Colisionadores: {} (ADR-053)",
+                if app.show_colliders {
+                    "visibles"
+                } else {
+                    "ocultos"
+                }
+            ),
+        );
+        if colliders.changed() {
             app.save_settings();
         }
-        egui::ComboBox::from_label("Sombreado")
+        let shading = egui::ComboBox::from_label("Sombreado")
             .selected_text(app.shading_mode.label())
             .show_ui(ui, |ui| {
                 for mode in ShadingMode::ALL {
@@ -1009,6 +1029,10 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
                     }
                 }
             });
+        app.viewport_hint.hover(
+            &shading.response,
+            format!("Sombreado: {}", app.shading_mode.label()),
+        );
         let assigned = app
             .document
             .selection()
@@ -1022,39 +1046,49 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
             app.environment.mode.label(),
             if app.environment.fog { " + niebla" } else { "" }
         );
-        if ui
+        let environment = ui
             .button(environment_label)
-            .on_hover_text("Abrir el editor de cielo y niebla")
-            .clicked()
-        {
+            .on_hover_text("Abrir el editor de cielo y niebla");
+        app.viewport_hint.hover(&environment, "Abrir el editor de cielo y niebla");
+        if environment.clicked() {
             app.show_environment = true;
         }
         ui.label(format!("Distancia {:.1}", app.camera3d.distance));
-        ui.label("Derecho orbitar · central desplazar · rueda zoom");
         ui.separator();
-        if ui
-            .selectable_label(app.transform_space == TransformSpace::Global, "Global (Q)")
-            .clicked()
-        {
-            app.transform_space = TransformSpace::Global;
-            app.save_settings();
+        for (space, label, hint) in [
+            (TransformSpace::Global, "Global (Q)", "Espacio global (Q)"),
+            (TransformSpace::Local, "Local (Q)", "Espacio local (Q)"),
+        ] {
+            let response = ui.selectable_label(app.transform_space == space, label);
+            app.viewport_hint.hover(&response, hint);
+            if response.clicked() {
+                app.transform_space = space;
+                app.save_settings();
+            }
         }
-        if ui
-            .selectable_label(app.transform_space == TransformSpace::Local, "Local (Q)")
-            .clicked()
-        {
-            app.transform_space = TransformSpace::Local;
-            app.save_settings();
-        }
-        ui.label(if app.transform_mode == TransformMode::Move {
+        ui.separator();
+        let transform_hint = if app.transform_mode == TransformMode::Move {
             "Arrastra los ejes del grupo para trasladar"
         } else {
             "Rotar/escalar desde el inspector"
-        });
-        if ui.button("Restablecer cámara").clicked() {
+        };
+        crate::viewport_bar::help(
+            app,
+            ui,
+            format!(
+                "Derecho orbitar · central desplazar · rueda zoom · W mover · E rotar · R escalar · Q espacio · {transform_hint}"
+            ),
+        );
+        let reset = ui.button("Restablecer cámara");
+        app.viewport_hint.hover(
+            &reset,
+            format!("Restablecer cámara · distancia {:.1}", app.camera3d.distance),
+        );
+        if reset.clicked() {
             app.camera3d = Camera3D::default();
             app.save_settings();
         }
+        crate::viewport_bar::play_controls(app, ui);
     });
 
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -1082,6 +1116,7 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
         egui::FontId::proportional(11.0),
         Color32::from_gray(210),
     );
+    app.viewport_hint.paint(ui, rect);
 }
 
 /// Suelta de un asset en la vista 3D: mallas crean entidades y materiales se asignan (ADR-049).
@@ -1477,6 +1512,7 @@ mod tests {
             egui::Window::new("Vista 3D de prueba").show(ctx, |ui| view3d_ui(&mut app, ui));
         });
         second.textures_delta.clear();
+        app.viewport_hint.set("Sombreado: Alámbrico");
         let mut output = ctx.run_pass(input, |ctx| {
             egui::Window::new("Vista 3D de prueba").show(ctx, |ui| view3d_ui(&mut app, ui));
         });
@@ -1489,19 +1525,43 @@ mod tests {
                 _ => None,
             })
             .collect();
+        for expected in [
+            "2D",
+            "3D",
+            "Vista 3D",
+            "Rejilla",
+            "Colisionadores",
+            "Sombreado",
+            "Alámbrico",
+            "Material: Sin material",
+            "Luces: 0",
+            "Entorno: Degradado",
+            "Global (Q)",
+            "Local (Q)",
+            "Restablecer cámara",
+            "?",
+            "▶ Play",
+            "Sombreado: Alámbrico",
+        ] {
+            assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+        }
         assert!(
-            texts.iter().any(|text| text.contains("Vista 3D")),
+            texts.iter().any(|text| text.starts_with("Distancia ")),
             "{texts:?}"
         );
-        assert!(texts.iter().any(|text| text.contains("Restablecer cámara")));
-        assert!(texts.iter().any(|text| text.contains("Derecho orbitar")));
-        assert!(texts.iter().any(|text| text == "Global (Q)"));
-        assert!(texts.iter().any(|text| text == "Local (Q)"));
-        assert!(texts.iter().any(|text| text.contains("Sombreado")));
-        assert!(texts.iter().any(|text| text == "Alámbrico"));
-        assert!(texts.iter().any(|text| text == "Material: Sin material"));
-        assert!(texts.iter().any(|text| text == "Luces: 0"));
-        assert!(texts.iter().any(|text| text == "Entorno: Degradado"));
+        for obsolete in [
+            "Derecho orbitar",
+            "Arrastra los ejes del grupo para trasladar",
+            "Rotar/escalar desde el inspector",
+            "▦",
+            "◈",
+            "⟲",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text == obsolete),
+                "sobra '{obsolete}' en la barra: {texts:?}"
+            );
+        }
     }
 
     #[test]
@@ -1606,6 +1666,8 @@ mod tests {
             egui::Window::new("Vista 3D de prueba").show(ctx, |ui| view3d_ui(&mut app, ui));
         });
         first.textures_delta.clear();
+        let expected_hint = "Abrir el editor de cielo y niebla".to_owned();
+        app.viewport_hint.set(expected_hint.clone());
         let mut output = ctx.run_pass(input, |ctx| {
             egui::Window::new("Vista 3D de prueba").show(ctx, |ui| view3d_ui(&mut app, ui));
         });
@@ -1618,7 +1680,11 @@ mod tests {
             })
             .collect();
         output.textures_delta.clear();
-        assert!(texts.iter().any(|text| text == "Entorno: Degradado"));
+        assert!(texts.contains(&expected_hint), "{texts:?}");
+        assert!(
+            texts.iter().any(|text| text == "Entorno: Degradado"),
+            "{texts:?}"
+        );
         assert_eq!(
             sky_color(&app.environment, 0.0),
             Color32::from_rgb(255, 0, 0)

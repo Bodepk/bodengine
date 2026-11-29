@@ -145,6 +145,8 @@ pub(crate) struct EditorApp {
     pub(crate) show_environment: bool,
     /// Panel central y cámara orbital, restaurados al iniciar (E54, ADR-061).
     pub(crate) view_mode: ViewMode,
+    /// Ayuda contextual de la barra del viewport (ADR-063); no se persiste.
+    pub(crate) viewport_hint: crate::viewport_bar::ViewportHint,
     /// Relleno de la vista 3D (ADR-037/044).
     pub(crate) shading_mode: crate::view3d::ShadingMode,
     pub(crate) camera3d: Camera3D,
@@ -279,6 +281,7 @@ impl EditorApp {
             environment_stamp: 0,
             show_environment: settings.show_environment,
             view_mode: settings.view_mode,
+            viewport_hint: crate::viewport_bar::ViewportHint::default(),
             shading_mode: settings.shading_mode,
             camera3d: settings.camera,
             hierarchy_width: settings.hierarchy_width,
