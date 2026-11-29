@@ -35,6 +35,13 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.
 - E46 del editor y ADR-046: ventana «Validación de escena» con ids duplicados, plantillas y assets inexistentes, clips fuera de la hoja, scripts sin entidad y diagnósticos del juego; el informe es en memoria y no repara ni muta la escena. README y tabla de hitos puestos al día con E42–E46.
+- E47 del editor y ADR-047: materiales editor-owned `.material.json` con GUID mediante `.meta` y `materials.map.txt`, con previsualización CPU determinista de 64×64 y sin tocar el esquema v2 ni la ABI.
+- E48 del editor y ADR-049: asignación de materiales por entidad desde el inspector y la vista 3D, usada como factor de las caras en el modo `Iluminado`, con Undo/Redo.
+- E49 del editor y ADR-050: luces editor-owned en `lights.map.txt` con edición de tipo, color, intensidad, dirección y alcance; el sombreado CPU suma ambiental y difusa con atenuación.
+- E50 del editor y ADR-051: entorno editor-owned en `environment.txt` con cielo CPU de 48 bandas (`Sólido`/`Degradado`), presets y niebla opcional solo en `Lit`; sin HDRI, IBL ni GPU.
+- E52 del editor y ADR-052: plantillas de primitivas 3D (cubo, plano, muro, columna y rampa) agrupadas en «Primitivas 3D» y rejilla finita de 20×20 unidades con casilla «Rejilla» persistida.
+- E51 del editor y ADR-053: superposición de colisionadores 2D/3D con colores por cuerpo, plantilla «Colisionador 3D», botón «+ Col3D» y avisos de validación para dimensiones no finitas o no positivas.
+- Auditoría headless de la interfaz completa: dibuja todos los hitos juntos a 1280×720, 1280×800 y 1600×900, comprueba textos y bordes de la barra y abre simultáneamente todas las ventanas sin panics.
 
 ### Cambiado
 
@@ -45,12 +52,16 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - `Shift+clic` ya no alterna como Ctrl: amplía el rango desde la última entidad anclada. Con varias entidades seleccionadas, el inspector indica qué id está editando.
 - Duplicar añade el sufijo « copia» al nombre. Al copiar o cortar, los padres fuera de la selección pasan a ser raíces para que pegar en otra escena no produzca referencias inválidas.
 - Antes, escalar y rotar solo tenían tirador para una entidad; ahora comparten el mismo gizmo de grupo que mover. El espacio elegido se guarda en `settings.txt` como `transform_space=global|local`.
+- La barra superior se organiza en menús `Archivo`, `Editar` y `Ver`, con los controles secundarios en secciones plegables; el conmutador `2D`/`3D` está siempre en la barra superior, visible en ambos viewports.
+- El contador de entidades pasa de la barra superior a la barra de estado (`Listo · N entidad(es)`) y el título «Lunar Editor» deja de repetirse junto a «Archivo».
+- `show_grid3d` y `show_colliders` se guardan en `settings.txt` junto al resto de preferencias de visualización del editor.
 
 ### Corregido
 
 - La cabecera de cada clip de animación mantiene su estado abierto al renombrar el clip, usando un id estable en lugar del título dinámico.
 - Las entidades sin asset cargado vuelven a ser seleccionables y arrastrables en el lienzo, con un cuerpo de 1×1 unidades antes de escala.
 - El explorador de escenas ya no se queda atrapado en `examples`: parte de una ruta absoluta, «Subir» llega hasta la raíz y la vista «Equipo» lista las unidades disponibles.
+- El conmutador `2D`/`3D` ya no desaparece al pasar a la vista 3D ni se desborda del panel central a 1280 px; el contador de entidades deja de dibujarse fuera de la ventana.
 
 ## [0.2.0] — 2026-11-25
 

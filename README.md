@@ -181,5 +181,6 @@ Los diagnósticos (ADR-028) añaden `FrameMetricsCpp` con coste de CPU/render y 
 | H18 | Escenas v2 con sprites, animación y prefabs (ADR-027) | ✅ |
 | H19 | Diagnósticos, replay de input y hashes de estado (ADR-028) | ✅ |
 | H20 | Publicación `v0.2.0` y Fase 2 del editor (E42–E46, ADR-042…046) | ✅ |
+| H21 | Fase 3 del editor: materiales, luces, entorno, primitivas y colisionadores (E47–E52, ADR-047…053) | ✅ |
 
 Las decisiones y sus consecuencias están en [`docs/adr`](docs/adr/ADR-000-index.md). El historial de versiones está en [`CHANGELOG.md`](CHANGELOG.md).
