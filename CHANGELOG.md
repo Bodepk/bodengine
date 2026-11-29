@@ -11,6 +11,10 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - ADR-056/H-04: `lunar_ecs::World` expone `insert_resource`, `get_resource` y `get_resource_mut`; `InputState` y el nuevo `lunar_core::Time` son recursos del `World`, y `minimal_game` incluye un sistema ECS que los consume.
 - ADR-057/H-05: `PhysicsWorld2D`/`PhysicsWorld3D` exponen `set_linear_velocity`, `set_position`, `set_next_kinematic_position`, `lock_rotation`, `remove_collider`, `colliders_of`, sensores, eventos de colición y `drain_collision_events`; la bridge C++ añade símbolos nuevos (borrado de cuerpos y colisionadores, movimiento, sensores y consulta de eventos) sin tocar los POD ni las firmas existentes.
 - ADR-057/M-07: `Scene::save_to_path` escribe a un temporal del mismo directorio, sincroniza y renombra de forma atómica; `EditorDocument::MAX_HISTORY` acota undo/redo y sus etiquetas a 200 pasos.
+- ADR-058/M-03: `Renderer::remove_sprite` destruye la textura y retira los dibujos; la bridge añade `release_sprite`, suelta el RGBA en CPU tras la subida y descarta cada draw inválido sin vaciar el frame.
+- ADR-058/M-04: `define_sprite` valida contra `device.limits().max_texture_dimension_2d` y la creación del dispositivo usa los límites del adaptador; `ImageStore` comprueba dimensiones leyendo solo la cabecera.
+- ADR-058/M-07/M-08: detección de ciclos de jerarquía en O(n), `poll_scene_reload` filtra por fecha y longitud, `last_elapsed_ns` es siempre un delta y el replay se detiene al agotar sus frames.
+- ADR-058/B-05: `Component::Collider2D` serializa como `collider2d` en v2, con `collider2_d` como alias de lectura para escenas anteriores y v1.
 - Textos completos `LICENSE-MIT` y `LICENSE-APACHE` en la raíz, acordes con la licencia declarada en `Cargo.toml` (B-01).
 - El editor gráfico pide confirmación antes de descartar cambios sin guardar al crear una escena nueva o abrir otra, con opciones de guardar, no guardar o cancelar.
 - «Guardar como» en la barra de herramientas y desplegable de escenas recientes (hasta ocho rutas), persistido como texto plano en el directorio de configuración del usuario sin dependencias nuevas.
@@ -75,6 +79,8 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - M-01/M-02: el volumen efectivo es `maestro × volumen de la reproducción` en lugar de pisarse, los bytes WAV se comparten con `Arc` y las reproducciones terminadas se podan también en la bridge.
 - H-05: el plataformas bloquea la rotación del jugador y crea los `BodyType::Sensor` como cuerpo fijo con colisionador sensor, en lugar de ignorarlos (ADR-057).
 - M-07: guardar una escena ya no trunca el fichero antes de escribir; un fallo deja intacta la versión anterior y no deja temporales.
+- B-03: `run()` informa del error real de la ventana y la documentación aclara que los dibujos 2D sustituyen la lista del frame y que un `throw` en los callbacks C++ termina el proceso (ADR-058).
+- B-06: la cámara del plataformas suaviza con `dt`, el suelo se comprueba con tres rayos y un salto no acumula impulsos mientras la tecla sigue pulsada; lo mismo en la versión C++.
 - La cabecera de cada clip de animación mantiene su estado abierto al renombrar el clip, usando un id estable en lugar del título dinámico.
 - Las entidades sin asset cargado vuelven a ser seleccionables y arrastrables en el lienzo, con un cuerpo de 1×1 unidades antes de escala.
 - El explorador de escenas ya no se queda atrapado en `examples`: parte de una ruta absoluta, «Subir» llega hasta la raíz y la vista «Equipo» lista las unidades disponibles.

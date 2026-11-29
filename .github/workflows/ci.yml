@@ -84,6 +84,8 @@ jobs:
           grep -q 'ReplayFrameCpp' build/sdk-prefix/include/lunar_bridge/src/lib.rs.h
           grep -q 'state_hash' build/sdk-prefix/include/lunar_bridge/src/lib.rs.h
           grep -q 'start_replay_playback' build/sdk-prefix/include/lunar_bridge/src/lib.rs.h
+          grep -q 'remove_body' build/sdk-prefix/include/lunar_bridge/src/lib.rs.h
+          grep -q 'release_sprite' build/sdk-prefix/include/lunar_bridge/src/lib.rs.h
           cmake -S examples/cpp_sdk_template -B build/cpp_sdk_template \
             -DCMAKE_PREFIX_PATH="$PWD/build/sdk-prefix"
           cmake --build build/cpp_sdk_template --config Release

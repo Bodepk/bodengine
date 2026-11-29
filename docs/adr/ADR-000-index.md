@@ -74,6 +74,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [055](ADR-055-volumen-y-ciclo-audio.md) | Volumen efectivo y ciclo de vida de las reproducciones | Aceptada |
 | [056](ADR-056-recursos-ecs-y-tiempo.md) | Recursos ECS y tiempo para sistemas del motor | Aceptada |
 | [057](ADR-057-api-fisica-y-guardado-editor.md) | API de física completa y guardado atómico del editor | Aceptada |
+| [058](ADR-058-cierre-informe-tecnico.md) | Ciclo de vida de sprites, límites GPU y cierre del informe técnico | Aceptada |
 
 ## Consecuencias
 

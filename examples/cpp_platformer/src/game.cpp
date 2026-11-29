@@ -141,9 +141,16 @@ bool PlatformerGame::is_grounded() const {
     if (!state.valid) {
         return false;
     }
-    const RayHit hit = engine_.cast_ray(
-        state.x, state.y - player_half_y_ - 0.03F, 0.0F, -1.0F, 0.18F);
-    return hit.hit && hit.collider != player_collider_;
+    const float foot = state.y - player_half_y_ - 0.03F;
+    // Tres rayos: apoyar solo el borde del pie también cuenta como suelo (ADR-058).
+    for (const float side : {-0.8F, 0.0F, 0.8F}) {
+        const RayHit hit = engine_.cast_ray(
+            state.x + side * player_half_x_, foot, 0.0F, -1.0F, 0.18F);
+        if (hit.hit && hit.collider != player_collider_) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void PlatformerGame::check_triggers(const BodyState &state) {
@@ -289,10 +296,20 @@ bool PlatformerGame::on_frame() {
     }
 
     const bool grounded = is_grounded();
-    if ((engine_.was_key_pressed(static_cast<std::uint32_t>(lunar::KeyCode::W)) ||
-         engine_.was_key_pressed(static_cast<std::uint32_t>(lunar::KeyCode::ArrowUp))) &&
-        grounded) {
+    const bool jump_down =
+        engine_.is_key_down(static_cast<std::uint32_t>(lunar::KeyCode::W)) ||
+        engine_.is_key_down(static_cast<std::uint32_t>(lunar::KeyCode::ArrowUp));
+    if (!jump_down && grounded) {
+        jump_armed_ = true;
+    }
+    const bool jump_edge =
+        engine_.was_key_pressed(static_cast<std::uint32_t>(lunar::KeyCode::W)) ||
+        engine_.was_key_pressed(static_cast<std::uint32_t>(lunar::KeyCode::ArrowUp));
+    const BodyState jump_state = engine_.body_state(player_body_);
+    if (jump_edge && grounded && jump_armed_ && jump_state.valid &&
+        jump_state.vy <= 0.0F) {
         engine_.apply_impulse(player_body_, 0.0F, kJumpImpulse);
+        jump_armed_ = false;
     }
     if (axis != 0.0F) {
         facing_right_ = axis > 0.0F;
@@ -312,16 +329,19 @@ bool PlatformerGame::on_frame() {
             return false;
         }
     }
-    elapsed_ += kFixedDt * static_cast<float>(substeps);
+    const float frame_dt = kFixedDt * static_cast<float>(substeps);
+    elapsed_ += frame_dt;
     reload_scripts_if_changed();
-    update_behaviors(kFixedDt * static_cast<float>(substeps));
+    update_behaviors(frame_dt);
 
     const BodyState state = engine_.body_state(player_body_);
     if (!state.valid) {
         return false;
     }
     check_triggers(state);
-    camera_x_ += (state.x - camera_x_) * 0.08F;
+    // Equivalente a 0.08 por frame a 60 fps, independiente del FPS (ADR-058).
+    const float smoothing = 1.0F - std::pow(0.92F, frame_dt / kFixedDt);
+    camera_x_ += (state.x - camera_x_) * smoothing;
     return true;
 }
 

@@ -112,12 +112,19 @@ impl ImageStore {
             return Err(ImageLoadError::EmptyImage);
         }
 
-        let decoded = image::load_from_memory(bytes)
+        // La cabecera se lee antes de decodificar: una imagen gigante se rechaza
+        // sin reservar el buffer RGBA completo (ADR-058).
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
             .map_err(|error| ImageLoadError::Decode(error.to_string()))?;
-        let width = decoded.width();
-        let height = decoded.height();
+        reader.limits(image::Limits::no_limits());
+        let (width, height) = reader
+            .into_dimensions()
+            .map_err(|error| ImageLoadError::Decode(error.to_string()))?;
         validate_dimensions(width, height)?;
 
+        let decoded = image::load_from_memory(bytes)
+            .map_err(|error| ImageLoadError::Decode(error.to_string()))?;
         let rgba = decoded.into_rgba8();
         let data = ImageData {
             width,
@@ -145,6 +152,16 @@ impl ImageStore {
     /// Elimina una imagen. El handle nunca se reutiliza.
     pub fn remove(&mut self, handle: ImageHandle) -> Option<ImageData> {
         self.images.remove(&handle)
+    }
+
+    /// Suelta el RGBA en CPU conservando las dimensiones y el handle (ADR-058).
+    /// Solo se usa después de subir la textura a GPU.
+    pub fn release_rgba(&mut self, handle: ImageHandle) -> bool {
+        let Some(image) = self.images.get_mut(&handle) else {
+            return false;
+        };
+        image.pixels.clear();
+        true
     }
 
     /// Número de imágenes almacenadas.
@@ -251,6 +268,43 @@ mod tests {
         assert_eq!(first.get(), 1);
         assert_eq!(second.get(), 2);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn oversized_header_is_rejected_before_decoding() {
+        let png = sample_png(16_385, 1);
+        let mut store = ImageStore::new();
+        let error = store
+            .load_from_bytes(&png)
+            .expect_err("cabecera sobredimensionada");
+        assert_eq!(
+            error,
+            ImageLoadError::TooLarge {
+                width: 16_385,
+                height: 1
+            }
+        );
+        assert!(store.is_empty());
+        assert_eq!(
+            store
+                .load_from_bytes(&sample_png(1, 1))
+                .expect("siguiente")
+                .get(),
+            1
+        );
+    }
+
+    #[test]
+    fn release_rgba_keeps_handle_and_dimensions() {
+        let mut store = ImageStore::new();
+        let handle = store
+            .load_from_bytes(&sample_png(2, 2))
+            .expect("decode PNG");
+        assert!(store.release_rgba(handle));
+        assert!(!store.release_rgba(ImageHandle(999)));
+        let image = store.get(handle).expect("handle conservado");
+        assert_eq!((image.width, image.height), (2, 2));
+        assert!(image.pixels.is_empty());
     }
 
     #[test]

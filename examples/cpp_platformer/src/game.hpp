@@ -71,6 +71,7 @@ class PlatformerGame final : public Game {
     float elapsed_ = 0.0F;
     float camera_x_ = 0.0F;
     bool facing_right_ = true;
+    bool jump_armed_ = true;
     bool won_ = false;
 
     std::string scripts_path_;

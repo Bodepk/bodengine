@@ -111,6 +111,8 @@ pub enum SpriteError {
     InvalidFrameSize,
     /// Los bytes RGBA no coinciden con las dimensiones.
     InvalidRgba { expected: usize, actual: usize },
+    /// La textura excede el límite del dispositivo (ADR-058).
+    TextureTooLarge { width: u32, height: u32, limit: u32 },
     /// El identificador no pertenece a este renderer.
     UnknownSprite,
     /// El fotograma solicitado no existe en la hoja.
@@ -131,6 +133,14 @@ impl fmt::Display for SpriteError {
             Self::InvalidRgba { expected, actual } => {
                 write!(f, "RGBA esperado: {expected} bytes; recibido: {actual}")
             }
+            Self::TextureTooLarge {
+                width,
+                height,
+                limit,
+            } => write!(
+                f,
+                "textura {width}×{height} excede el límite GPU de {limit}"
+            ),
             Self::UnknownSprite => f.write_str("identificador de sprite desconocido"),
             Self::FrameOutOfRange { frame, count } => {
                 write!(f, "fotograma {frame} fuera de rango (hoja de {count})")
@@ -250,6 +260,44 @@ pub struct Renderer<'surface> {
     needs_reconfigure: bool,
 }
 
+/// Valida una hoja antes de crear la textura; puro y testeable sin GPU (ADR-058).
+fn validate_sprite_request(
+    width: u32,
+    height: u32,
+    frame_size: [u32; 2],
+    rgba_len: usize,
+    max_dimension: u32,
+) -> Result<(), SpriteError> {
+    if width == 0 || height == 0 {
+        return Err(SpriteError::InvalidDimensions { width, height });
+    }
+    if width > max_dimension || height > max_dimension {
+        return Err(SpriteError::TextureTooLarge {
+            width,
+            height,
+            limit: max_dimension,
+        });
+    }
+    let [frame_width, frame_height] = frame_size;
+    if frame_width == 0 || frame_height == 0 || frame_width > width || frame_height > height {
+        return Err(SpriteError::InvalidFrameSize);
+    }
+    let Some(pixels) = width.checked_mul(height) else {
+        return Err(SpriteError::InvalidDimensions { width, height });
+    };
+    let Some(expected) = pixels.checked_mul(4) else {
+        return Err(SpriteError::InvalidDimensions { width, height });
+    };
+    let expected = expected as usize;
+    if rgba_len != expected {
+        return Err(SpriteError::InvalidRgba {
+            expected,
+            actual: rgba_len,
+        });
+    }
+    Ok(())
+}
+
 impl<'surface> Renderer<'surface> {
     /// Inicializa adapter, dispositivo y surface.
     ///
@@ -270,9 +318,14 @@ impl<'surface> Renderer<'surface> {
         )
         .map_err(|_| RenderError::Adapter)?;
 
+        // Pedir los límites del adaptador evita toparnos con 8192 por defecto
+        // y evita panic si el adaptador ofrece menos (ADR-058).
         let (device, queue): (Device, Queue) = block_on(
             instance,
-            adapter.request_device(&DeviceDescriptor::default()),
+            adapter.request_device(&DeviceDescriptor {
+                required_limits: adapter.limits(),
+                ..DeviceDescriptor::default()
+            }),
         )
         .map_err(|error| RenderError::Device(error.to_string()))?;
 
@@ -353,26 +406,14 @@ impl<'surface> Renderer<'surface> {
         height: u32,
         frame_size: [u32; 2],
     ) -> Result<SpriteId, SpriteError> {
-        if width == 0 || height == 0 {
-            return Err(SpriteError::InvalidDimensions { width, height });
-        }
+        validate_sprite_request(
+            width,
+            height,
+            frame_size,
+            rgba.len(),
+            self.max_texture_dimension_2d(),
+        )?;
         let [frame_width, frame_height] = frame_size;
-        if frame_width == 0 || frame_height == 0 || frame_width > width || frame_height > height {
-            return Err(SpriteError::InvalidFrameSize);
-        }
-        let Some(pixels) = width.checked_mul(height) else {
-            return Err(SpriteError::InvalidDimensions { width, height });
-        };
-        let Some(expected) = pixels.checked_mul(4) else {
-            return Err(SpriteError::InvalidDimensions { width, height });
-        };
-        let expected = expected as usize;
-        if rgba.len() != expected {
-            return Err(SpriteError::InvalidRgba {
-                expected,
-                actual: rgba.len(),
-            });
-        }
 
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some("lunar sprite texture"),
@@ -446,27 +487,50 @@ impl<'surface> Renderer<'surface> {
         Ok(id)
     }
 
+    /// Límite real de textura 2D del dispositivo, consultado al crear la forma.
+    #[must_use]
+    pub fn max_texture_dimension_2d(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Valida un dibujo por separado para poder descartar solo el inválido (ADR-058).
+    pub fn validate_draw(&self, draw: &SpriteDraw) -> Result<(), SpriteError> {
+        let sprite = self
+            .sprites
+            .get(&draw.sprite)
+            .ok_or(SpriteError::UnknownSprite)?;
+        let count = sprite.frame_count();
+        if draw.frame >= count {
+            return Err(SpriteError::FrameOutOfRange {
+                frame: draw.frame,
+                count,
+            });
+        }
+        if !draw.center.iter().all(|value| value.is_finite())
+            || !draw.size.iter().all(|value| value.is_finite())
+            || draw.size[0] <= 0.0
+            || draw.size[1] <= 0.0
+        {
+            return Err(SpriteError::InvalidQuad);
+        }
+        Ok(())
+    }
+
+    /// Libera la textura y retira el sprite y sus dibujos pendientes (ADR-058).
+    /// El id nunca se reutiliza.
+    pub fn remove_sprite(&mut self, id: SpriteId) -> Result<(), SpriteError> {
+        let sprite = self.sprites.remove(&id).ok_or(SpriteError::UnknownSprite)?;
+        sprite.texture.destroy();
+        self.sprite_draws.retain(|draw| draw.sprite != id);
+        self.sprite_scratch_bytes.clear();
+        self.sprite_scratch_batches.clear();
+        Ok(())
+    }
+
     /// Sustituye la lista de sprites del próximo frame.
     pub fn set_sprites(&mut self, draws: &[SpriteDraw]) -> Result<(), SpriteError> {
         for draw in draws {
-            let sprite = self
-                .sprites
-                .get(&draw.sprite)
-                .ok_or(SpriteError::UnknownSprite)?;
-            let count = sprite.frame_count();
-            if draw.frame >= count {
-                return Err(SpriteError::FrameOutOfRange {
-                    frame: draw.frame,
-                    count,
-                });
-            }
-            if !draw.center.iter().all(|value| value.is_finite())
-                || !draw.size.iter().all(|value| value.is_finite())
-                || draw.size[0] <= 0.0
-                || draw.size[1] <= 0.0
-            {
-                return Err(SpriteError::InvalidQuad);
-            }
+            self.validate_draw(draw)?;
         }
         self.sprite_draws = draws.to_vec();
         Ok(())
@@ -891,6 +955,33 @@ mod tests {
             center: [0.0, 0.0],
             size: [1.0, 1.0],
         }
+    }
+
+    #[test]
+    fn sprite_requests_check_gpu_limits_before_allocation() {
+        assert_eq!(
+            validate_sprite_request(8_193, 1, [1, 1], 8_193 * 4, 8_192),
+            Err(SpriteError::TextureTooLarge {
+                width: 8_193,
+                height: 1,
+                limit: 8_192,
+            })
+        );
+        assert_eq!(
+            validate_sprite_request(8_192, 1, [1, 1], 8_192 * 4, 8_192),
+            Ok(())
+        );
+        assert_eq!(
+            validate_sprite_request(8, 8, [1, 1], 8 * 4 - 1, 8_192),
+            Err(SpriteError::InvalidRgba {
+                expected: 8 * 8 * 4,
+                actual: 8 * 4 - 1,
+            })
+        );
+        assert_eq!(
+            validate_sprite_request(8, 8, [0, 1], 8 * 8 * 4, 8_192),
+            Err(SpriteError::InvalidFrameSize)
+        );
     }
 
     #[test]

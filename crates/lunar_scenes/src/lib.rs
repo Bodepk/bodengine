@@ -150,6 +150,7 @@ pub enum Component {
         volume: f32,
         autoplay: bool,
     },
+    #[serde(rename = "collider2d", alias = "collider2_d")]
     Collider2D {
         shape: Shape2D,
         body: BodyType,
@@ -562,19 +563,48 @@ impl Scene {
             Self::check_prefab_cycle(prefab, &self.prefabs, &mut visiting)?;
         }
 
-        let by_id = |id: u64| self.entities.iter().find(|entity| entity.id == id);
-        for entity in &self.entities {
-            let mut seen = HashSet::new();
-            seen.insert(entity.id);
-            let mut current = entity;
-            while let Some(parent) = current.parent {
-                if !seen.insert(parent) {
-                    return Err(SceneError::Cycle(entity.id));
+        // Ciclos en una pasada memoizada: id→índice y estados
+        // 0=no visitado, 1=en el camino actual, 2=cerrado (ADR-058).
+        let index_of: HashMap<u64, usize> = self
+            .entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (entity.id, index))
+            .collect();
+        let mut state = vec![0_u8; self.entities.len()];
+        for start in 0..self.entities.len() {
+            if state[start] != 0 {
+                continue;
+            }
+            let mut cursor = Some(start);
+            while let Some(index) = cursor {
+                match state[index] {
+                    1 => return Err(SceneError::Cycle(self.entities[start].id)),
+                    2 => break,
+                    _ => state[index] = 1,
                 }
-                current = by_id(parent).ok_or(SceneError::UnknownParent {
-                    child: current.id,
-                    parent,
-                })?;
+                cursor = match self.entities[index].parent {
+                    Some(parent) => match index_of.get(&parent) {
+                        Some(&next) => Some(next),
+                        None => {
+                            return Err(SceneError::UnknownParent {
+                                child: self.entities[index].id,
+                                parent,
+                            });
+                        }
+                    },
+                    None => None,
+                };
+            }
+            let mut cursor = Some(start);
+            while let Some(index) = cursor {
+                if state[index] != 1 {
+                    break;
+                }
+                state[index] = 2;
+                cursor = self.entities[index]
+                    .parent
+                    .and_then(|parent| index_of.get(&parent).copied());
             }
         }
         Ok(())
@@ -829,6 +859,23 @@ mod tests {
     }
 
     #[test]
+    fn cycle_detection_reports_the_starting_entity_and_handles_long_chains() {
+        let mut scene = sample_scene();
+        scene.entities[0].parent = Some(1);
+        assert_eq!(scene.validate(), Err(SceneError::Cycle(1)));
+
+        let mut scene = Scene::new();
+        for id in 1..=5_000 {
+            let mut entity = SceneEntity::new(id);
+            entity.parent = id.checked_sub(1).filter(|parent| *parent > 0);
+            scene.entities.push(entity);
+        }
+        assert_eq!(scene.validate(), Ok(()));
+        scene.entities[0].parent = Some(5_000);
+        assert_eq!(scene.validate(), Err(SceneError::Cycle(1)));
+    }
+
+    #[test]
     fn asset_paths_and_volumes_are_validated() {
         let mut scene = sample_scene();
         if let Component::Mesh { asset, .. } = &mut scene.entities[0].components[0] {
@@ -947,6 +994,31 @@ mod tests {
         assert_eq!(
             Scene::from_json(r#"{"version":3,"entities":[]}"#).unwrap_err(),
             SceneError::UnsupportedVersion(3)
+        );
+    }
+
+    #[test]
+    fn collider2d_tag_is_canonical_and_old_tag_is_aliased() {
+        let mut scene = Scene::new();
+        let mut entity = SceneEntity::new(1);
+        entity.components.push(Component::Collider2D {
+            shape: Shape2D::Ball { radius: 0.5 },
+            body: BodyType::Fixed,
+        });
+        scene.entities.push(entity);
+
+        let encoded = scene.to_json().expect("emitir v2");
+        assert!(encoded.contains("\"kind\": \"collider2d\""));
+        assert!(!encoded.contains("collider2_d"));
+        assert_eq!(
+            Scene::from_json(&encoded).expect("releer tags nuevos"),
+            scene
+        );
+
+        let legacy = encoded.replace("collider2d", "collider2_d");
+        assert_eq!(
+            Scene::from_json(&legacy).expect("releer tags antiguos"),
+            scene
         );
     }
 

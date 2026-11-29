@@ -47,7 +47,9 @@ pub struct Engine {
     last_tick: Tick,
     cpu_ns: u64,
     render_ns: u64,
+    /// Siempre el delta del último frame; `tick_system` usa `last_system_ns` como timestamp.
     last_elapsed_ns: u64,
+    last_system_ns: u64,
     logs: std::collections::VecDeque<ffi::LogEntryCpp>,
     next_log_seq: u64,
     replay_frames: Vec<ffi::ReplayFrameCpp>,
@@ -90,9 +92,11 @@ pub struct Engine {
     sprites: Vec<SpriteDef>,
     sprite_ids: HashMap<u64, usize>,
     uploaded: Vec<Option<SpriteId>>,
+    retired: Vec<bool>,
+    pending_release: Vec<SpriteId>,
     next_sprite: u64,
     draws: Vec<PendingDraw>,
-    invalid_draw: bool,
+    invalid_draws: u32,
     viewport: ffi::ViewportInfo,
 }
 
@@ -192,6 +196,8 @@ fn hash_str(hash: &mut u64, value: &str) {
     hash_bytes(hash, value.as_bytes());
 }
 
+/// Hashea bits `f32`; Rapier no activa `enhanced-determinism`, así que la
+/// igualdad solo se garantiza dentro de la misma compilación y plataforma (ADR-058).
 fn hash_f32(hash: &mut u64, value: f32) {
     hash_u64(hash, value.to_bits().into());
 }
@@ -250,9 +256,14 @@ impl Engine {
         self.editor.as_ref().map(EditorDocument::scene)
     }
 
+    /// Filtro barato antes de leer el archivo: fecha y longitud (ADR-058).
+    fn file_metadata_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    }
+
     /// Huella del archivo: fecha, longitud y hash FNV-1a, sin dependencias nuevas.
-    fn file_stamp(path: &Path) -> Option<SceneStamp> {
-        let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    fn file_stamp_from(path: &Path, modified: SystemTime) -> Option<SceneStamp> {
         let bytes = std::fs::read(path).ok()?;
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         for byte in &bytes {
@@ -264,6 +275,11 @@ impl Engine {
             len: bytes.len() as u64,
             hash,
         })
+    }
+
+    fn file_stamp(path: &Path) -> Option<SceneStamp> {
+        let (modified, _) = Self::file_metadata_stamp(path)?;
+        Self::file_stamp_from(path, modified)
     }
 
     /// Instala un documento y recuerda la ruta y la marca de tiempo leídas.
@@ -311,7 +327,7 @@ impl Engine {
             render_ns: self.render_ns,
             draws_2d: self.draws.len() as u32,
             draws_3d: self.render3d.draws().len() as u32,
-            invalid_draws: u32::from(self.invalid_draw),
+            invalid_draws: self.invalid_draws,
             dropped_ns: self.last_tick.dropped_time.as_nanos() as u64,
             substeps: self.last_tick.substeps,
             frame_count: self.inner.frame_count,
@@ -459,6 +475,7 @@ impl Engine {
         self.manual_clock.set(Duration::ZERO);
         self.inner.reset_timing();
         self.last_elapsed_ns = 0;
+        self.last_system_ns = 0;
         self.log_event(2, 2, self.replay_frames.len() as u64, 0);
         true
     }
@@ -477,6 +494,8 @@ impl Engine {
     }
 
     /// Huella determinista de contadores, input, física y escena, sin tipos FFI nuevos.
+    /// Se hashan bits `f32` y Rapier no usa `enhanced-determinism`: la comparación
+    /// es válida entre motores equivalentes de la misma plataforma (ADR-058).
     fn state_hash(&self) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         hash_u64(&mut hash, self.inner.tick_count);
@@ -557,6 +576,11 @@ impl Engine {
         let replay = if self.replay_playing && self.replay_index < self.replay_frames.len() {
             let frame = self.replay_frames[self.replay_index];
             self.replay_index += 1;
+            if self.replay_index == self.replay_frames.len() {
+                // El replay se detiene solo al consumar el último frame (ADR-058).
+                self.replay_playing = false;
+                self.log_event(2, 3, self.replay_index as u64, 0);
+            }
             Some(frame)
         } else {
             None
@@ -584,8 +608,9 @@ impl Engine {
         let started = Instant::now();
         self.prune_finished_sounds();
         let now = self.system_clock.elapsed().as_nanos() as u64;
-        let delta = now.saturating_sub(self.last_elapsed_ns);
-        self.last_elapsed_ns = now;
+        let delta = now.saturating_sub(self.last_system_ns);
+        self.last_system_ns = now;
+        self.last_elapsed_ns = delta;
         let captured = self.capture_input_frame(delta);
         self.capture_input_snapshot();
         self.mouse_snapshot = self.mouse.snapshot();
@@ -1236,6 +1261,8 @@ impl Engine {
         }
     }
 
+    /// Acumula las órdenes 3D al registro CPU del frame (ADR-025/058).
+    /// `begin_render` reinicia la cola; `submit_sprites`, en cambio, sustituye la suya.
     fn submit_mesh_draws(&mut self, draws: &[ffi::MeshDrawCpp]) -> bool {
         let pending: Vec<MeshDraw> = draws
             .iter()
@@ -1408,10 +1435,27 @@ impl Engine {
         if self.scene_is_dirty() {
             return false;
         }
-        let Some(stamp) = Self::file_stamp(&path) else {
+        let Some((modified, len)) = Self::file_metadata_stamp(&path) else {
+            return false;
+        };
+        if self
+            .scene_stamp
+            .is_some_and(|cached| cached.modified == modified && cached.len == len)
+        {
+            return false; // camino rápido: ni lectura ni hash
+        }
+        let Some(stamp) = Self::file_stamp_from(&path, modified) else {
             return false;
         };
         if self.scene_stamp == Some(stamp) {
+            return false;
+        }
+        if self
+            .scene_stamp
+            .is_some_and(|cached| cached.len == stamp.len && cached.hash == stamp.hash)
+        {
+            // Un `touch` no cambió el contenido: refresca la fecha y no recarga.
+            self.scene_stamp = Some(stamp);
             return false;
         }
         let relative = self.scene_relative.clone();
@@ -1568,8 +1612,23 @@ impl Engine {
             frame_height,
         });
         self.uploaded.push(None);
+        self.retired.push(false);
         self.sprite_ids.insert(public_id, index);
         public_id
+    }
+
+    /// Libera un sprite y sus dibujos; símbolo aditivo de la ABI 0.2.0 (ADR-058).
+    /// El índice interno no se reutiliza para no invalidar otros handles.
+    fn release_sprite(&mut self, sprite: u64) -> bool {
+        let Some(index) = self.sprite_ids.remove(&sprite) else {
+            return false;
+        };
+        self.retired[index] = true;
+        self.draws.retain(|draw| draw.index != index);
+        if let Some(id) = self.uploaded[index].take() {
+            self.pending_release.push(id);
+        }
+        true
     }
 
     fn viewport(&self) -> ffi::ViewportInfo {
@@ -1577,11 +1636,13 @@ impl Engine {
     }
 
     /// C++ emite órdenes; Rust las valida y las envía al renderer en `on_render`.
+    /// La lista del frame se **sustituye** (no se acumula como en `submit_mesh_draws`);
+    /// `begin_render` la reinicia (ADR-058).
     fn submit_sprites(&mut self, draws: &[ffi::SpriteDrawCpp]) -> bool {
         let mut pending = Vec::with_capacity(draws.len());
         for draw in draws {
             let Some(index) = self.sprite_ids.get(&draw.sprite).copied() else {
-                self.invalid_draw = true;
+                self.invalid_draws += 1;
                 return false;
             };
             pending.push(PendingDraw {
@@ -1598,60 +1659,87 @@ impl Engine {
 
     fn begin_render(&mut self) {
         self.draws.clear();
-        self.invalid_draw = false;
+        self.invalid_draws = 0;
         self.render3d.begin_frame();
     }
 
-    /// Sube las texturas pendientes y presenta la lista acumulada del frame.
+    /// Sube las texturas pendientes y presenta la lista vigente del frame:
+    /// la última entregada por `submit_sprites` (3D acumula; 2D sustituye).
     fn flush_render(&mut self, renderer: &mut Renderer<'_>) -> bool {
-        if self.invalid_draw {
-            renderer.clear_sprites();
-            return false;
+        for id in self.pending_release.drain(..) {
+            let _ = renderer.remove_sprite(id);
         }
-        for (index, def) in self.sprites.iter().enumerate() {
-            if self.uploaded[index].is_some() {
+        for index in 0..self.sprites.len() {
+            if self.retired[index] || self.uploaded[index].is_some() {
                 continue;
             }
+            let (image_id, frame_width, frame_height) = {
+                let def = &self.sprites[index];
+                (def.image, def.frame_width, def.frame_height)
+            };
             let Some(image) = self
                 .image_ids
-                .get(&def.image)
-                .and_then(|handle| self.images.get(*handle))
+                .get(&image_id)
+                .copied()
+                .and_then(|handle| self.images.get(handle))
             else {
-                renderer.clear_sprites();
-                return false;
+                self.invalid_draws += 1;
+                continue;
             };
+            let (width, height) = (image.width, image.height);
             match renderer.define_sprite(
                 image.as_rgba(),
-                image.width,
-                image.height,
-                [def.frame_width, def.frame_height],
+                width,
+                height,
+                [frame_width, frame_height],
             ) {
                 Ok(id) => self.uploaded[index] = Some(id),
                 Err(_) => {
-                    renderer.clear_sprites();
-                    return false;
+                    self.invalid_draws += 1;
+                    continue;
                 }
+            }
+            // Varias hojas pueden compartir imagen: solo se suelta el RGBA en CPU
+            // cuando ya no queda ninguna subida pendiente (ADR-058).
+            let still_needed = self.sprites.iter().enumerate().any(|(other, def)| {
+                other != index
+                    && !self.retired[other]
+                    && self.uploaded[other].is_none()
+                    && def.image == image_id
+            });
+            if !still_needed && let Some(handle) = self.image_ids.get(&image_id).copied() {
+                self.images.release_rgba(handle);
             }
         }
         let mut converted = Vec::with_capacity(self.draws.len());
         for draw in &self.draws {
+            if self.retired[draw.index] {
+                self.invalid_draws += 1;
+                continue;
+            }
             let Some(id) = self.uploaded[draw.index] else {
-                renderer.clear_sprites();
-                return false;
+                self.invalid_draws += 1;
+                continue;
             };
-            converted.push(RenderSpriteDraw {
+            let candidate = RenderSpriteDraw {
                 sprite: id,
                 frame: draw.frame,
                 flip_x: draw.flip_x,
                 center: draw.center,
                 size: draw.size,
-            });
+            };
+            if renderer.validate_draw(&candidate).is_err() {
+                self.invalid_draws += 1;
+                continue;
+            }
+            converted.push(candidate);
         }
         if renderer.set_sprites(&converted).is_err() {
             renderer.clear_sprites();
+            self.invalid_draws += 1;
             return false;
         }
-        true
+        self.invalid_draws == 0
     }
 }
 
@@ -1688,6 +1776,7 @@ fn new_with_config(config: CoreEngineConfig, assets_dir: PathBuf) -> Box<Engine>
         cpu_ns: 0,
         render_ns: 0,
         last_elapsed_ns: 0,
+        last_system_ns: 0,
         logs: std::collections::VecDeque::new(),
         next_log_seq: 1,
         replay_frames: Vec::new(),
@@ -1729,9 +1818,11 @@ fn new_with_config(config: CoreEngineConfig, assets_dir: PathBuf) -> Box<Engine>
         sprites: Vec::new(),
         sprite_ids: HashMap::new(),
         uploaded: Vec::new(),
+        retired: Vec::new(),
+        pending_release: Vec::new(),
         next_sprite: 1,
         draws: Vec::new(),
-        invalid_draw: false,
+        invalid_draws: 0,
         viewport,
     })
 }
@@ -1808,11 +1899,17 @@ impl PlatformApp for Host<'_> {
 /// Crea la ventana y conduce el bucle hasta que C++ pide salir.
 fn run(config: ffi::GameConfig, engine: &mut Engine, game: Pin<&mut ffi::Game>) -> bool {
     let mut host = Host { engine, game };
-    lunar_platform::run(
+    // La firma ABI sigue siendo `bool`; el error real se informa aquí (ADR-058).
+    match lunar_platform::run(
         WindowConfig::new(config.title, config.width, config.height),
         &mut host,
-    )
-    .is_ok()
+    ) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("error en el bucle de la ventana: {error}");
+            false
+        }
+    }
 }
 
 #[cxx::bridge]
@@ -2016,6 +2113,9 @@ mod ffi {
         include!("lunar_bridge/game.h");
 
         /// Lógica de juego implementada en C++; el bucle la llama desde Rust.
+        /// Los callbacks son `noexcept`: una excepción C++ que los cruce
+        /// termina el proceso. Cada juego debe capturar y devolver `false`
+        /// en `on_frame` en lugar de lanzar (ADR-058).
         type Game;
 
         fn on_key(self: Pin<&mut Game>, code: u32, pressed: bool);
@@ -2210,6 +2310,8 @@ mod ffi {
         -> u64;
         fn viewport(self: &Engine) -> ViewportInfo;
         fn submit_sprites(self: &mut Engine, draws: &[SpriteDrawCpp]) -> bool;
+        /// Símbolo aditivo: libera textura y dibujos sin cambiar PODs ni firmas (ADR-058).
+        fn release_sprite(self: &mut Engine, sprite: u64) -> bool;
     }
 }
 
@@ -2308,6 +2410,16 @@ mod tests {
         assert_eq!(engine.entity_count(), 1);
 
         // Sin cambios en disco no hay recarga; con cambios y documento limpio, sí.
+        assert!(!engine.poll_scene_reload());
+        // Un cambio solo de fecha no recarga ni vuelve a hashear (ADR-058).
+        let saved = dir.join("saved.json");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&saved)
+            .expect("abrir escena guardada");
+        file.set_modified(SystemTime::now() + Duration::from_secs(2))
+            .expect("touch");
+        assert!(!engine.poll_scene_reload());
         assert!(!engine.poll_scene_reload());
         std::fs::write(
             dir.join("saved.json"),
@@ -2650,6 +2762,31 @@ mod tests {
     }
 
     #[test]
+    fn releasing_a_sprite_discards_its_draws_without_reusing_ids() {
+        let mut engine = new_game_engine(game_config());
+        let image = engine.load_image("sprites/goal_end.png");
+        let first = engine.define_sprite(image, 64, 64);
+        let draw = ffi::SpriteDrawCpp {
+            sprite: first,
+            size_x: 0.5,
+            size_y: 0.5,
+            ..Default::default()
+        };
+        assert!(engine.submit_sprites(&[draw]));
+        assert_eq!(engine.draws.len(), 1);
+
+        assert!(engine.release_sprite(first));
+        assert!(!engine.release_sprite(first));
+        assert!(engine.draws.is_empty());
+        assert!(engine.retired[0]);
+        assert!(!engine.submit_sprites(&[draw]));
+        assert_eq!(engine.frame_metrics().invalid_draws, 1);
+
+        let second = engine.define_sprite(image, 64, 64);
+        assert_ne!(second, first);
+    }
+
+    #[test]
     fn sounds_load_without_a_device_and_handles_are_validated() {
         let mut engine = new_game_engine(scene_demo_config());
         let sound = engine.load_sound("beep.wav");
@@ -2826,7 +2963,7 @@ mod tests {
             replayed.step_physics(dt_s);
         }
         assert_eq!(replayed.state_hash(), expected);
-        assert!(replayed.stop_replay_playback());
+        assert!(!replayed.is_replay_playing());
         assert!(!replayed.is_replay_playing());
 
         let invalid = ffi::ReplayFrameCpp {

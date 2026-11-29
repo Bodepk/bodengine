@@ -62,6 +62,7 @@ struct Game {
     elapsed: f32,
     camera_x: f32,
     facing_right: bool,
+    jump_armed: bool,
 }
 
 impl Game {
@@ -69,13 +70,14 @@ impl Game {
         let Some(state) = self.physics.body_state(self.player_body) else {
             return false;
         };
-        let origin = Vec2::new(
-            state.position.x,
-            state.position.y - self.player_half.y - 0.03,
-        );
-        self.physics
-            .cast_ray(origin, Vec2::new(0.0, -1.0), 0.18)
-            .is_some_and(|hit| hit.collider != self.player_collider)
+        let foot = state.position.y - self.player_half.y - 0.03;
+        // Tres rayos: apoyar solo el borde del pie también cuenta como suelo (ADR-058).
+        [-0.8_f32, 0.0, 0.8].into_iter().any(|side| {
+            let origin = Vec2::new(state.position.x + side * self.player_half.x, foot);
+            self.physics
+                .cast_ray(origin, Vec2::new(0.0, -1.0), 0.18)
+                .is_some_and(|hit| hit.collider != self.player_collider)
+        })
     }
 
     fn player_sprite(&self, grounded: bool, state: BodyState2D) -> (&'static str, u32) {
@@ -137,7 +139,11 @@ impl Game {
     }
 
     fn upload_sprites(&mut self, renderer: &mut Renderer<'_>) {
+        let mut failed = false;
         for (asset, frame_width, frame_height) in SPRITES {
+            if self.sprites.contains_key(*asset) {
+                continue; // no volver a definir hojas ya subidas (ADR-058)
+            }
             let Some(image) = self.images.get(*asset) else {
                 continue;
             };
@@ -156,14 +162,15 @@ impl Game {
                             frame_height: *frame_height,
                         },
                     );
+                    self.images.remove(*asset); // el RGBA ya vive en GPU
                 }
                 Err(error) => {
                     eprintln!("no se pudo subir {asset}: {error}");
-                    return;
+                    failed = true; // sigue con las demás hojas
                 }
             }
         }
-        self.sprites_ready = true;
+        self.sprites_ready = !failed;
     }
 }
 
@@ -187,9 +194,22 @@ impl PlatformApp for Game {
         }
 
         let grounded = self.is_grounded();
-        if (input.was_pressed(Key::W) || input.was_pressed(Key::ArrowUp)) && grounded {
+        let jump_down = input.is_down(Key::W) || input.is_down(Key::ArrowUp);
+        if !jump_down && grounded {
+            self.jump_armed = true;
+        }
+        let jump_edge = input.was_pressed(Key::W) || input.was_pressed(Key::ArrowUp);
+        if jump_edge
+            && grounded
+            && self.jump_armed
+            && self
+                .physics
+                .body_state(self.player_body)
+                .is_some_and(|state| state.linvel.y <= 0.0)
+        {
             self.physics
                 .apply_impulse(self.player_body, Vec2::new(0.0, JUMP_IMPULSE));
+            self.jump_armed = false;
         }
 
         let mut axis = 0.0;
@@ -217,13 +237,16 @@ impl PlatformApp for Game {
                 return false;
             }
         }
-        self.elapsed += FIXED_DT.as_secs_f32() * tick.substeps as f32;
+        let frame_dt = FIXED_DT.as_secs_f32() * tick.substeps as f32;
+        self.elapsed += frame_dt;
 
         let Some(state) = self.physics.body_state(self.player_body) else {
             return false;
         };
         self.check_triggers(state);
-        self.camera_x += (state.position.x - self.camera_x) * 0.08;
+        // Suavizado equivalente a 0.08 por frame a 60 fps, independiente del FPS (ADR-058).
+        let smoothing = 1.0 - 0.92_f32.powf(frame_dt / FIXED_DT.as_secs_f32());
+        self.camera_x += (state.position.x - self.camera_x) * smoothing;
         true
     }
 
@@ -396,6 +419,7 @@ fn load_game() -> Result<Game, Box<dyn Error>> {
         elapsed: 0.0,
         camera_x,
         facing_right: true,
+        jump_armed: true,
     })
 }
 

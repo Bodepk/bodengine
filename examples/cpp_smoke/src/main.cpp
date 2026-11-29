@@ -110,7 +110,7 @@ int main() {
         replayed->tick(0);
     }
     if (replayed->state_hash() != recorded->state_hash() ||
-        !replayed->stop_replay_playback()) {
+        replayed->is_replay_playing()) {
         std::cerr << "el replay no reprodujo el mismo estado\n";
         return 1;
     }
