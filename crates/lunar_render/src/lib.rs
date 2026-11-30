@@ -3,6 +3,8 @@
 //! La lógica de juego no depende de este crate. Aquí viven el dispositivo, la
 //! surface, la configuración y la validación de tamaños antes de tocar la GPU.
 
+#[cfg(feature = "mesh3d")]
+mod mesh;
 mod viewport;
 
 pub use viewport::{InvalidViewport, Viewport, ViewportState};
@@ -15,6 +17,11 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+#[cfg(feature = "mesh3d")]
+use lunar_render3d::Renderer3D;
+
+#[cfg(feature = "mesh3d")]
+use wgpu::RenderPassDepthStencilAttachment;
 use wgpu::{
     Adapter, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
@@ -257,6 +264,9 @@ pub struct Renderer<'surface> {
     sprite_scratch_bytes: Vec<u8>,
     sprite_scratch_batches: Vec<SpriteBatch>,
     next_sprite: u64,
+    /// Pase 3D con profundidad; solo recibe geometría ya validada (ADR-096).
+    #[cfg(feature = "mesh3d")]
+    mesh_pass: mesh::MeshPass,
     needs_reconfigure: bool,
 }
 
@@ -341,6 +351,8 @@ impl<'surface> Renderer<'surface> {
             create_triangle_resources(&device, config.format);
         let (sprite_pipeline, sprite_bind_group_layout, sprite_sampler, sprite_vertex_buffer) =
             create_sprite_resources(&device, config.format);
+        #[cfg(feature = "mesh3d")]
+        let mesh_pass = mesh::MeshPass::new(&device, config.format, initial.width, initial.height);
 
         Ok(Self {
             surface,
@@ -363,6 +375,8 @@ impl<'surface> Renderer<'surface> {
             sprite_scratch_bytes: Vec::new(),
             sprite_scratch_batches: Vec::new(),
             next_sprite: 0,
+            #[cfg(feature = "mesh3d")]
+            mesh_pass,
             needs_reconfigure: false,
         })
     }
@@ -370,6 +384,15 @@ impl<'surface> Renderer<'surface> {
     /// Cambia el color de limpieza.
     pub fn set_clear_color(&mut self, clear_color: Color) {
         self.clear_color = clear_color;
+    }
+
+    /// Entrega al pase 3D las mallas y órdenes ya validadas por `render3d` (ADR-096).
+    ///
+    /// Devuelve `false` si alguna orden referencia una malla inexistente; en ese
+    /// caso el frame 3D queda vacío y la capa llamadora puede contarlo como inválido.
+    #[cfg(feature = "mesh3d")]
+    pub fn set_meshes(&mut self, source: &Renderer3D) -> bool {
+        self.mesh_pass.set_meshes(&self.device, &self.queue, source)
     }
 
     /// Define el triángulo de demo en coordenadas NDC, con color RGBA.
@@ -630,6 +653,9 @@ impl<'surface> Renderer<'surface> {
             self.config.width = viewport.width;
             self.config.height = viewport.height;
             self.surface.configure(&self.device, &self.config);
+            #[cfg(feature = "mesh3d")]
+            self.mesh_pass
+                .resize(&self.device, viewport.width, viewport.height);
             self.needs_reconfigure = false;
         }
     }
@@ -651,6 +677,8 @@ impl<'surface> Renderer<'surface> {
         self.surface = surface;
         self.config = config;
         self.viewport = ViewportState::new(viewport);
+        #[cfg(feature = "mesh3d")]
+        self.mesh_pass.resize(&self.device, size.width, size.height);
         self.needs_reconfigure = false;
         Ok(())
     }
@@ -675,6 +703,9 @@ impl<'surface> Renderer<'surface> {
 
     fn reconfigure(&mut self) {
         self.surface.configure(&self.device, &self.config);
+        #[cfg(feature = "mesh3d")]
+        self.mesh_pass
+            .resize(&self.device, self.config.width, self.config.height);
     }
 
     fn acquire(&mut self) -> Result<Option<SurfaceTexture>, RenderError> {
@@ -712,18 +743,54 @@ impl<'surface> Renderer<'surface> {
         let view = texture
             .texture
             .create_view(&TextureViewDescriptor::default());
+        #[cfg(feature = "mesh3d")]
+        let depth_view = self.mesh_pass.depth_view();
         let mut encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
+        // ADR-096: mallas con profundidad primero; el overlay 2D no tiene depth state.
+        #[cfg(feature = "mesh3d")]
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("lunar frame"),
+                label: Some("lunar meshes"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: Operations {
                         load: LoadOp::Clear(self.clear_color),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.0),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..RenderPassDescriptor::default()
+            });
+            self.mesh_pass.record(&mut pass);
+        }
+        #[cfg(feature = "mesh3d")]
+        let overlay_load = LoadOp::Load;
+        #[cfg(not(feature = "mesh3d"))]
+        let overlay_load = LoadOp::Clear(self.clear_color);
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: if cfg!(feature = "mesh3d") {
+                    Some("lunar overlay")
+                } else {
+                    Some("lunar frame")
+                },
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: overlay_load,
                         store: StoreOp::Store,
                     },
                 })],

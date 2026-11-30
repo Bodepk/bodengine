@@ -77,6 +77,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - E82 del editor y ADR-094: operaciones de GUID y de assets movidas a `guids.rs` y `assets.rs`, con delegados en `EditorApp`.
 - E83 del editor y ADR-095: ciclo de Play y manejo de replay movidos a `play.rs`; se cierra H27 con la partición de `app.rs`.
 - ADR-096: decide el pase GPU de mallas con profundidad en `lunar_render` y su conexión desde `lunar_bridge`, sin cambiar la ABI `0.2.0` ni introducir `wgpu` en `editor_ui`.
+- E84 y ADR-096: `lunar_render` añade la feature opcional `mesh3d` con pase de mallas, profundidad `Depth32Float` e iluminación Lambert fija; `lunar_bridge` entrega las órdenes validadas en `flush_render` y se cierra H28 sin tocar la ABI ni el editor.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.

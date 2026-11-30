@@ -88,6 +88,17 @@ struct Mesh {
     color: [f32; 4],
 }
 
+/// Vista inmutable de la geometría ya validada de una malla (ADR-096).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshData<'a> {
+    /// Vértices intercalados `(px, py, pz, nx, ny, nz, u, v)`.
+    pub vertices: &'a [f32],
+    /// Índices `u32` en triplas.
+    pub indices: &'a [u32],
+    /// Color base de la malla.
+    pub color: [f32; 4],
+}
+
 /// Una orden de dibujo 3D ya validada, en coordenadas de modelo.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshDraw {
@@ -269,6 +280,30 @@ impl Renderer3D {
     #[must_use]
     pub fn color(&self, mesh: MeshId) -> Option<[f32; 4]> {
         self.meshes.get(&mesh.0).map(|data| data.color)
+    }
+
+    /// Geometría de solo lectura de una malla, para una capa de presentación (ADR-096).
+    #[must_use]
+    pub fn mesh_data(&self, mesh: MeshId) -> Option<MeshData<'_>> {
+        self.meshes.get(&mesh.0).map(|data| MeshData {
+            vertices: &data.vertices,
+            indices: &data.indices,
+            color: data.color,
+        })
+    }
+
+    /// Itera las mallas registradas sin exponer su almacenamiento mutable.
+    pub fn meshes(&self) -> impl Iterator<Item = (MeshId, MeshData<'_>)> + '_ {
+        self.meshes.iter().map(|(id, data)| {
+            (
+                MeshId(*id),
+                MeshData {
+                    vertices: &data.vertices,
+                    indices: &data.indices,
+                    color: data.color,
+                },
+            )
+        })
     }
 
     /// Elimina una malla y devuelve si existía. Las órdenes previas se conservan.
@@ -551,6 +586,13 @@ mod tests {
         assert_eq!(renderer.vertex_count(mesh), Some(3));
         assert_eq!(renderer.index_count(mesh), Some(3));
         assert_eq!(renderer.color(mesh), Some([1.0, 0.5, 0.0, 1.0]));
+
+        let data = renderer.mesh_data(mesh).expect("geometría visible");
+        assert_eq!(data.vertices, vertices);
+        assert_eq!(data.indices, indices.as_slice());
+        assert_eq!(data.color, [1.0, 0.5, 0.0, 1.0]);
+        assert_eq!(renderer.mesh_data(MeshId::from_u64(999)), None);
+        assert_eq!(renderer.meshes().count(), 1);
 
         assert_eq!(
             renderer.define_mesh(&vertices[..7], &indices, [1.0; 4]),

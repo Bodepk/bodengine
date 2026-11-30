@@ -6,5 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Presentación GPU de mallas validadas; la activa solo la bridge (ADR-096).
+mesh3d = ["dep:lunar_render3d"]
+
 [dependencies]
+lunar_render3d = { workspace = true, optional = true }
 wgpu = { workspace = true }

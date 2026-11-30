@@ -1737,12 +1737,18 @@ impl Engine {
             }
             converted.push(candidate);
         }
-        if renderer.set_sprites(&converted).is_err() {
+        let sprites_ok = if renderer.set_sprites(&converted).is_err() {
             renderer.clear_sprites();
             self.invalid_draws += 1;
-            return false;
+            false
+        } else {
+            true
+        };
+        // ADR-096: las órdenes 3D ya validadas se presentan en el mismo frame.
+        if !renderer.set_meshes(&self.render3d) {
+            self.invalid_draws += 1;
         }
-        self.invalid_draws == 0
+        sprites_ok && self.invalid_draws == 0
     }
 }
 

@@ -1986,6 +1986,7 @@ dependencies = [
 name = "lunar_render"
 version = "0.2.0"
 dependencies = [
+ "lunar_render3d",
  "wgpu",
 ]
 

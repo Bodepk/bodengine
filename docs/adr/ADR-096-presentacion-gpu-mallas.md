@@ -16,7 +16,7 @@ ADR-025 dejó `lunar_render3d` como una cola CPU de mallas validadas y aplazó s
 
 - E84 añade un pase de mallas con profundidad a `lunar_render::Renderer` y lo conecta desde `lunar_bridge::Engine::flush_render`, dentro del `on_render` ya existente. `Renderer` sigue siendo el único dueño de `Device`, `Queue`, `Surface` y del texture de profundidad; no se crea otro dispositivo, no se lanzan hilos y no cambia `lunar_platform::run`.
 - `lunar_render3d` gana un acceso **solo de lectura** a la geometría ya validada (`MeshData` interno expuesto como referencia y un iterador/id de mallas). No se exponen tipos de `gltf`, Rapier ni `wgpu`; el cargador y la validación de ADR-025 quedan intactos.
-- `lunar_render` depende de `lunar_render3d` como crate Rust puro. `wgpu` sigue confinado en `lunar_render`; no hay dependencias externas nuevas. El gate `editor_ui` continúa sin `lunar_render`, y el gate `dim3` continúa sin `lunar_assets`/`gltf` ni `lunar_bridge`.
+- `lunar_render` gana una feature opcional `mesh3d` que activa una dependencia de `lunar_render3d` como crate Rust puro; la bridge la habilita explícitamente. Así el gate 2D sigue sin `lunar_render3d`, el gate 3D sigue sin `lunar_assets`/`gltf` ni `lunar_bridge`, y `editor_ui` continúa sin `lunar_render`. `wgpu` sigue confinado en `lunar_render`; no hay dependencias externas nuevas. Sin la feature, `render()` conserva exactamente su pase 2D anterior.
 - `Renderer` obtiene una operación aditiva `set_meshes(&Renderer3D)` que:
   - sube cada malla una sola vez a buffers de vértices e índices, indexados por el handle opaco de `render3d`, y libera los buffers de las mallas eliminadas;
   - empaqueta por orden un slot de uniform alineado (256 bytes) con `view_projection`, `model` y `color`;
@@ -33,5 +33,5 @@ ADR-025 dejó `lunar_render3d` como una cola CPU de mallas validadas y aplazó s
 
 - Los juegos C++ que ya envían `MeshDrawCpp` ven mallas glTF reales con profundidad en el frame presentado, sin tocar una sola línea de C++ ni regenerar headers.
 - `editor_ui` mantiene su vista 3D CPU y su gate sin `wgpu`; mostrar las mismas mallas en el editor exigirá una ADR posterior que defina el dispositivo compartido con `eframe`.
-- La compatibilidad ABI, el esquema de escenas y los gates de features quedan intactos; la única dependencia nueva es interna (`lunar_render → lunar_render3d`).
+- La compatibilidad ABI, el esquema de escenas y los gates de features quedan intactos; la única dependencia nueva es interna y opcional (`lunar_render → lunar_render3d`, solo con `mesh3d`).
 - Quedan fuera de este hito: transparencia ordenada, skinning, múltiples luces, sombras, texturas de material y PBR.

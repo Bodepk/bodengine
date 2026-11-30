@@ -16,7 +16,7 @@ cxx.workspace = true
 lunar_core.workspace = true
 lunar_math.workspace = true
 lunar_platform = { workspace = true, features = ["render"] }
-lunar_render.workspace = true
+lunar_render = { workspace = true, features = ["mesh3d"] }
 lunar_physics2d.workspace = true
 lunar_assets = { workspace = true, features = ["gltf"] }
 lunar_audio.workspace = true
