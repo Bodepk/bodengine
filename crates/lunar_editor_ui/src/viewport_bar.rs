@@ -5,6 +5,7 @@
 //! cursor está sobre el control. No se persiste: es estado de sesión.
 
 use egui::{Color32, Rect, RichText, Stroke, Ui, Vec2};
+use lunar_editor::preview::PreviewSession;
 
 use crate::app::EditorApp;
 use crate::play::PlayState;
@@ -56,6 +57,72 @@ impl ViewportHint {
             egui::Label::new(RichText::new(text).small().color(Color32::from_gray(235))).wrap(),
         );
     }
+}
+
+/// Texto del HUD de diagnóstico del Play (ADR-068).
+#[must_use]
+pub(crate) fn preview_hud_text(state: PlayState, session: &PreviewSession) -> String {
+    let input = session.input();
+    let keys = input.keys();
+    let mouse = input.mouse();
+    format!(
+        "{}\n{:.2}s · frames {} · ticks {}\nsubsteps {} · drop {}ns · bodies {}\ngrab {} · frames {} · replay {}\nkeys {:08b} · mouse {:08b}\nhash {:016x}",
+        state.label(),
+        session.play_time(),
+        session.frame_count(),
+        session.tick_count(),
+        session.last_substeps(),
+        session.dropped_ns(),
+        session.body_count(),
+        if session.is_recording() { "on" } else { "off" },
+        session.recorded_frames().len(),
+        if session.is_replay_playing() {
+            "on"
+        } else {
+            "off"
+        },
+        keys,
+        mouse,
+        session.state_hash(),
+    )
+}
+
+/// Panel de diagnóstico del Play, en la esquina superior izquierda (ADR-068).
+pub(crate) fn preview_hud(
+    ui: &mut Ui,
+    rect: Rect,
+    state: PlayState,
+    session: Option<&PreviewSession>,
+) {
+    let Some(session) = session else {
+        return;
+    };
+    let width = 330.0f32.min(rect.width().max(80.0));
+    let height = 108.0f32.min(rect.height().max(48.0));
+    let panel = Rect::from_min_size(
+        rect.left_top() + Vec2::new(8.0, 8.0),
+        Vec2::new(width, height),
+    );
+    ui.painter().rect_filled(
+        panel,
+        4.0,
+        Color32::from_rgba_premultiplied(14, 17, 23, 225),
+    );
+    ui.painter().rect_stroke(
+        panel,
+        4.0,
+        Stroke::new(1.0, Color32::from_gray(110)),
+        egui::StrokeKind::Inside,
+    );
+    ui.put(
+        panel.shrink(8.0),
+        egui::Label::new(
+            RichText::new(preview_hud_text(state, session))
+                .small()
+                .color(Color32::from_gray(235)),
+        )
+        .wrap(),
+    );
 }
 
 /// Botón de ayuda: el texto solo se ve en el panel mientras se pasa el cursor.
@@ -119,6 +186,53 @@ pub(crate) fn play_controls(app: &mut EditorApp, ui: &mut Ui) {
 mod tests {
     use super::*;
     use egui::{Context, Pos2, RawInput};
+    use lunar_scenes::Scene;
+
+    fn hud_texts(session: Option<&PreviewSession>) -> Vec<String> {
+        let ctx = Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let input = RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        let mut output = ctx.run_pass(input, |ctx| {
+            let builder = egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min));
+            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("preview-hud"), builder);
+            preview_hud(&mut ui, rect, PlayState::Playing, session);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn preview_hud_text_exposes_diagnostics() {
+        let session = PreviewSession::start(&Scene::new());
+        let text = preview_hud_text(PlayState::Paused, &session);
+        assert!(text.starts_with("En pausa\n"), "{text}");
+        assert!(text.contains("frames 0"), "{text}");
+        assert!(text.contains("ticks 0"), "{text}");
+        assert!(text.contains(&format!("hash {:016x}", session.state_hash())));
+    }
+
+    #[test]
+    fn preview_hud_is_painted_only_with_a_session() {
+        let session = PreviewSession::start(&Scene::new());
+        let texts = hud_texts(Some(&session));
+        assert!(
+            texts.iter().any(|text| text.contains("En juego")),
+            "{texts:?}"
+        );
+        assert!(!hud_texts(None).iter().any(|text| text.contains("En juego")));
+    }
 
     #[test]
     fn hint_panel_is_drawn_only_while_there_is_a_hover() {

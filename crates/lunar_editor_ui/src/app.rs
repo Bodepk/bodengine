@@ -1820,8 +1820,7 @@ impl EditorApp {
         self.set_status(format!("Creada {} (#{id})", template.label()));
     }
 
-    /// Sesión activa del contrato, expuesta para las pruebas del adaptador.
-    #[cfg(test)]
+    /// Sesión activa del contrato, expuesta al HUD y a las pruebas.
     pub(crate) fn preview_session(&self) -> Option<&PreviewSession> {
         self.preview_session.as_ref()
     }

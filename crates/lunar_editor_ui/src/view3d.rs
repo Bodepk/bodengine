@@ -1116,6 +1116,7 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
         egui::FontId::proportional(11.0),
         Color32::from_gray(210),
     );
+    crate::viewport_bar::preview_hud(ui, rect, app.play_state, app.preview_session());
     app.viewport_hint.paint(ui, rect);
 }
 
