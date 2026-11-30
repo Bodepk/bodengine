@@ -73,6 +73,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - E78 del editor y ADR-090: primera partición de `app.rs`, con `sidecar_path` y `describe_guid_changes` movidos a `scripts.rs` y `guids.rs`.
 - E79 del editor y ADR-091: proyección de preferencias y acotamiento de paneles movidos a `settings.rs`, sin cambios en `settings.txt`.
 - E80 del editor y ADR-092: selección y comandos de entidad extraídos a `commands.rs`, con delegados en `EditorApp`.
+- E81 del editor y ADR-093: carga y huella de los cinco sidecars movidas a `scripts.rs`, `materials.rs`, `lights.rs`, `environment.rs` y `ui.rs`.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.

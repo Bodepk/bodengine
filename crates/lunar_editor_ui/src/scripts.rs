@@ -20,6 +20,33 @@ pub(crate) fn sidecar_path(scene: &Path, name: &str) -> PathBuf {
     scene.parent().unwrap_or_else(|| Path::new(".")).join(name)
 }
 
+/// Estado leído del mapa lateral de enlaces (E81, ADR-093).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LoadedScriptMap {
+    pub(crate) map: ScriptMap,
+    pub(crate) stamp: u64,
+    pub(crate) errors: Vec<String>,
+}
+
+/// Lee el mapa lateral y calcula su huella sin tocar la escena (E81).
+#[must_use]
+pub(crate) fn load_map(path: &Path) -> LoadedScriptMap {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let (map, errors) = ScriptMap::parse(&text);
+    LoadedScriptMap {
+        map,
+        stamp: crate::import_options::stamp(path),
+        errors,
+    }
+}
+
+/// Lee los diagnósticos del juego y calcula su huella (E81).
+#[must_use]
+pub(crate) fn load_diagnostics(path: &Path) -> (u64, Vec<String>) {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    (crate::import_options::stamp(path), diagnostics(&text))
+}
+
 /// Comportamiento declarativo disponible en el inspector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Behavior {
@@ -281,6 +308,30 @@ pub(crate) fn diagnostics(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_map_reads_sidecar_and_stamp() {
+        let path =
+            std::env::temp_dir().join(format!("lunar_e81_scripts_{}.txt", std::process::id()));
+        let mut map = ScriptMap::default();
+        map.set(7, Some(Binding::new(Behavior::Spin)));
+        fs::write(&path, map.encode()).expect("sidecar");
+        let loaded = load_map(&path);
+        assert_eq!(loaded.map, map);
+        assert!(loaded.errors.is_empty());
+        assert!(loaded.stamp > 0);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_diagnostics_reports_broken_lines() {
+        let path = std::env::temp_dir().join(format!("lunar_e81_diag_{}.txt", std::process::id()));
+        fs::write(&path, "# comentario\nroto\n").expect("diagnostics");
+        let (stamp, errors) = load_diagnostics(&path);
+        assert!(stamp > 0);
+        assert_eq!(errors, vec!["roto".to_owned()]);
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn sidecar_path_lives_next_to_the_scene() {

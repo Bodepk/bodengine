@@ -596,9 +596,32 @@ impl MaterialMap {
     }
 }
 
+/// Lee el sidecar de asignaciones y calcula su huella (E81, ADR-093).
+#[must_use]
+pub(crate) fn load_sidecar(path: &Path) -> (MaterialMap, u64) {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    (
+        MaterialMap::decode(&text),
+        crate::import_options::stamp(path),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_sidecar_decodes_assignments_and_stamp() {
+        let path =
+            std::env::temp_dir().join(format!("lunar_e81_materials_{}.txt", std::process::id()));
+        let mut map = MaterialMap::default();
+        map.set(3, Some("rojo.material.json".to_owned()));
+        fs::write(&path, map.encode()).expect("sidecar");
+        let (decoded, stamp) = load_sidecar(&path);
+        assert_eq!(decoded, map);
+        assert!(stamp > 0);
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn material_round_trip_preserves_every_field() {

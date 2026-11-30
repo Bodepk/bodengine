@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashSet;
+use std::path::Path;
 
 use egui::{Align2, Color32, ComboBox, FontId, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
 
@@ -829,9 +830,33 @@ fn widget_fields(ui: &mut Ui, document: &mut UiDocument, guid: Option<&str>) {
     });
 }
 
+/// Lee el sidecar de UI y calcula su huella (E81, ADR-093).
+#[must_use]
+pub(crate) fn load_sidecar(path: &Path) -> (UiDocument, u64) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    (
+        UiDocument::decode(&text),
+        crate::import_options::stamp(path),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_sidecar_decodes_ui_and_stamp() {
+        let path = std::env::temp_dir().join(format!("lunar_e81_ui_{}.txt", std::process::id()));
+        let document = UiDocument {
+            canvas: [900.0, 600.0],
+            ..UiDocument::default()
+        };
+        std::fs::write(&path, document.encode()).expect("sidecar");
+        let (decoded, stamp) = load_sidecar(&path);
+        assert_eq!(decoded, document);
+        assert!(stamp > 0);
+        let _ = std::fs::remove_file(&path);
+    }
 
     fn guid(seed: u64) -> String {
         crate::guids::generate_guid(seed)

@@ -296,16 +296,29 @@ impl LightMap {
     }
 }
 
-/// Carga el sidecar desde el directorio de la escena.
+/// Lee el sidecar de luces y calcula su huella (E81, ADR-093).
 #[must_use]
-pub(crate) fn load(scene_dir: &Path) -> LightMap {
-    let text = fs::read_to_string(scene_dir.join(MAP_FILE)).unwrap_or_default();
-    LightMap::decode(&text)
+pub(crate) fn load_sidecar(path: &Path) -> (LightMap, u64) {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    (LightMap::decode(&text), crate::import_options::stamp(path))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_sidecar_decodes_lights_and_stamp() {
+        let path =
+            std::env::temp_dir().join(format!("lunar_e81_lights_{}.txt", std::process::id()));
+        let mut map = LightMap::default();
+        map.set(2, Light::default());
+        fs::write(&path, map.encode()).expect("sidecar");
+        let (decoded, stamp) = load_sidecar(&path);
+        assert_eq!(decoded, map);
+        assert!(stamp > 0);
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn light_round_trip_preserves_every_field() {

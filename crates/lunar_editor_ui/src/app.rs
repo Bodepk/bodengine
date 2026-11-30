@@ -370,14 +370,12 @@ impl EditorApp {
 
     /// Lee el mapa lateral y los diagnósticos del juego sin tocar la escena.
     pub(crate) fn load_scripts(&mut self) {
-        let path = self.script_map_path();
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let (map, errors) = crate::scripts::ScriptMap::parse(&text);
-        self.script_map = map;
-        self.script_map_stamp = crate::import_options::stamp(&path);
+        let loaded = crate::scripts::load_map(&self.script_map_path());
+        self.script_map = loaded.map;
+        self.script_map_stamp = loaded.stamp;
         self.script_undo.clear();
         self.script_redo.clear();
-        for error in errors {
+        for error in loaded.errors {
             self.set_status_level(crate::status::Level::Error, error);
         }
         self.load_script_diagnostics();
@@ -391,9 +389,7 @@ impl EditorApp {
     /// Lee materiales y asignaciones sin mutar la escena (E47, ADR-047).
     pub(crate) fn load_materials(&mut self) {
         self.material_library = MaterialLibrary::load(&self.assets.root);
-        let path = self.material_map_path();
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        self.material_map = MaterialMap::decode(&text);
+        let (mut map, stamp) = crate::materials::load_sidecar(&self.material_map_path());
         let ids: Vec<u64> = self
             .document
             .scene()
@@ -401,8 +397,9 @@ impl EditorApp {
             .iter()
             .map(|entity| entity.id)
             .collect();
-        self.material_map.retain(&ids);
-        self.material_map_stamp = crate::import_options::stamp(&path);
+        map.retain(&ids);
+        self.material_map = map;
+        self.material_map_stamp = stamp;
         self.material_undo.clear();
         self.material_redo.clear();
     }
@@ -567,7 +564,7 @@ impl EditorApp {
 
     /// Lee luces y asignaciones sin mutar la escena (E49, ADR-050).
     pub(crate) fn load_lights(&mut self) {
-        self.light_map = crate::lights::load(self.path.parent().unwrap_or_else(|| Path::new(".")));
+        let (mut map, stamp) = crate::lights::load_sidecar(&self.light_map_path());
         let ids: Vec<u64> = self
             .document
             .scene()
@@ -575,8 +572,9 @@ impl EditorApp {
             .iter()
             .map(|entity| entity.id)
             .collect();
-        self.light_map.retain(&ids);
-        self.light_map_stamp = crate::import_options::stamp(&self.light_map_path());
+        map.retain(&ids);
+        self.light_map = map;
+        self.light_map_stamp = stamp;
         self.light_undo.clear();
         self.light_redo.clear();
     }
@@ -635,9 +633,9 @@ impl EditorApp {
 
     /// Lee el entorno sin mutar la escena (E50, ADR-051).
     pub(crate) fn load_environment(&mut self) {
-        self.environment =
-            crate::environment::load(self.path.parent().unwrap_or_else(|| Path::new(".")));
-        self.environment_stamp = crate::import_options::stamp(&self.environment_path());
+        let (environment, stamp) = crate::environment::load_sidecar(&self.environment_path());
+        self.environment = environment;
+        self.environment_stamp = stamp;
         self.environment_undo.clear();
         self.environment_redo.clear();
     }
@@ -686,15 +684,13 @@ impl EditorApp {
 
     /// Lee `ui.map.txt` sin mutar la escena y reporta las líneas omitidas.
     pub(crate) fn load_ui(&mut self) {
-        let path = self.ui_map_path();
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let document = UiDocument::decode(&text);
+        let (document, stamp) = crate::ui::load_sidecar(&self.ui_map_path());
         for warning in &document.warnings {
             self.set_status_level(crate::status::Level::Warn, warning.clone());
         }
         self.ui_document = document;
         self.ui_selected_guid = None;
-        self.ui_map_stamp = crate::import_options::stamp(&path);
+        self.ui_map_stamp = stamp;
         self.ui_undo.clear();
         self.ui_redo.clear();
     }
@@ -741,10 +737,9 @@ impl EditorApp {
     }
 
     fn load_script_diagnostics(&mut self) {
-        let path = self.script_diagnostics_path();
-        self.script_diag_stamp = crate::import_options::stamp(&path);
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        for error in crate::scripts::diagnostics(&text) {
+        let (stamp, errors) = crate::scripts::load_diagnostics(&self.script_diagnostics_path());
+        self.script_diag_stamp = stamp;
+        for error in errors {
             self.set_status_level(crate::status::Level::Error, error);
         }
     }
@@ -2540,12 +2535,12 @@ mod tests {
         assert_eq!(persisted.fog, changed.fog);
         app.undo();
         assert_eq!(app.environment, original);
-        let restored = crate::environment::load(&root);
+        let restored = crate::environment::load_sidecar(&root.join(crate::environment::FILE)).0;
         assert_eq!(restored.mode, original.mode);
         assert_eq!(restored.fog, original.fog);
         app.redo();
         assert_eq!(app.environment, changed);
-        let persisted = crate::environment::load(&root);
+        let persisted = crate::environment::load_sidecar(&root.join(crate::environment::FILE)).0;
         assert_eq!(persisted.mode, changed.mode);
         assert_eq!(persisted.fog, changed.fog);
         let _ = std::fs::remove_dir_all(&root);

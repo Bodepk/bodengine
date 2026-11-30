@@ -302,11 +302,14 @@ impl SkyPreset {
     }
 }
 
-/// Carga el entorno del directorio de la escena.
+/// Lee el sidecar de entorno y calcula su huella (E81, ADR-093).
 #[must_use]
-pub(crate) fn load(scene_dir: &Path) -> Environment {
-    let text = fs::read_to_string(scene_dir.join(FILE)).unwrap_or_default();
-    Environment::decode(&text)
+pub(crate) fn load_sidecar(path: &Path) -> (Environment, u64) {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    (
+        Environment::decode(&text),
+        crate::import_options::stamp(path),
+    )
 }
 
 /// Panel flotante de entorno, con undo/redo en cada cambio (ADR-051).
@@ -393,6 +396,22 @@ fn sky_preview(ui: &mut Ui, env: &Environment) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_sidecar_decodes_environment_and_stamp() {
+        let path = std::env::temp_dir().join(format!("lunar_e81_env_{}.txt", std::process::id()));
+        let environment = Environment {
+            mode: SkyMode::Gradient,
+            fog: true,
+            ..Environment::default()
+        };
+        fs::write(&path, environment.encode()).expect("sidecar");
+        let (decoded, stamp) = load_sidecar(&path);
+        assert_eq!(decoded.mode, environment.mode);
+        assert_eq!(decoded.fog, environment.fog);
+        assert!(stamp > 0);
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn environment_round_trip_preserves_every_field() {

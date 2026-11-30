@@ -109,6 +109,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [090](ADR-090-particion-app-rs-helpers.md) | Primera partición de `app.rs`: helpers puros (E78) | Aceptada |
 | [091](ADR-091-particion-app-rs-preferencias.md) | Partición de `app.rs`: preferencias (E79) | Aceptada |
 | [092](ADR-092-particion-app-rs-seleccion-comandos.md) | Partición de `app.rs`: selección y comandos de entidad (E80) | Aceptada |
+| [093](ADR-093-particion-app-rs-sidecars.md) | Partición de `app.rs`: carga de sidecars (E81) | Aceptada |
 
 ## Consecuencias
 
