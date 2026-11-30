@@ -1825,6 +1825,11 @@ impl EditorApp {
         self.preview_session.as_ref()
     }
 
+    /// Mutación acotada de la sesión, usada al congelar la grabación.
+    pub(crate) fn preview_session_mut(&mut self) -> Option<&mut PreviewSession> {
+        self.preview_session.as_mut()
+    }
+
     /// Captura el input de `egui` para el siguiente frame del contrato.
     fn capture_play_input(&mut self, ctx: &Context) {
         self.preview_input = if self.play_state == PlayState::Playing {

@@ -1,0 +1,274 @@
+//! Codec de texto y exportación del replay del Play (ADR-069).
+//!
+//! Es un artefacto de diagnóstico junto a la escena: no entra en el documento,
+//! no se carga automáticamente y nunca sobrescribe un fichero existente.
+
+use std::path::{Path, PathBuf};
+
+use lunar_editor::preview::PreviewFrame;
+
+use crate::app::EditorApp;
+use crate::scripts::atomic_write;
+
+const HEADER: &str = "# lunar preview 1";
+
+/// Texto determinista de una grabación, con la huella de la sesión.
+#[must_use]
+pub(crate) fn encode(frames: &[PreviewFrame], hash: u64) -> String {
+    let mut text = format!("{HEADER}\n# hash {hash:016x}\n");
+    for frame in frames {
+        text.push_str(&format!(
+            "{} {} {} {} {} {} {}\n",
+            frame.elapsed_ns(),
+            frame.keys(),
+            frame.mouse(),
+            frame.cursor_x(),
+            frame.cursor_y(),
+            frame.scroll_x(),
+            frame.scroll_y(),
+        ));
+    }
+    text
+}
+
+/// Huella declarada en la cabecera, si es válida. Se consumirá en E61.
+#[must_use]
+#[allow(dead_code)]
+pub(crate) fn parse_hash(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("# hash "))
+        .and_then(|value| u64::from_str_radix(value.trim(), 16).ok())
+}
+
+/// Parsea un fichero de replay, devolviendo frames válidos y errores localizados.
+/// Se consumirá en E61.
+#[must_use]
+#[allow(dead_code)]
+pub(crate) fn parse(text: &str) -> (Vec<PreviewFrame>, Vec<String>) {
+    let mut frames = Vec::new();
+    let mut errors = Vec::new();
+    let mut previous_ns = 0_u64;
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let error = if fields.len() != 7 {
+            Some(format!("línea {}: se esperaban 7 campos", index + 1))
+        } else {
+            let parsed = (|| {
+                let elapsed_ns = fields[0].parse::<u64>().ok()?;
+                let keys = fields[1].parse::<u32>().ok()?;
+                let mouse = fields[2].parse::<u32>().ok()?;
+                let cursor_x = fields[3].parse::<f32>().ok()?;
+                let cursor_y = fields[4].parse::<f32>().ok()?;
+                let scroll_x = fields[5].parse::<f32>().ok()?;
+                let scroll_y = fields[6].parse::<f32>().ok()?;
+                Some((
+                    elapsed_ns, keys, mouse, cursor_x, cursor_y, scroll_x, scroll_y,
+                ))
+            })();
+            match parsed {
+                Some((elapsed_ns, keys, mouse, cx, cy, sx, sy)) => {
+                    let frame = PreviewFrame::from_parts(elapsed_ns, keys, mouse, cx, cy, sx, sy);
+                    if !frame.is_finite() {
+                        Some(format!("línea {}: valores no finitos", index + 1))
+                    } else if keys > 0x1ff {
+                        Some(format!("línea {}: máscara de teclado inválida", index + 1))
+                    } else if mouse > 0x1f {
+                        Some(format!("línea {}: máscara de ratón inválida", index + 1))
+                    } else if index > 0 && elapsed_ns < previous_ns {
+                        Some(format!("línea {}: tiempo no monótono", index + 1))
+                    } else {
+                        previous_ns = elapsed_ns;
+                        frames.push(frame);
+                        None
+                    }
+                }
+                None => Some(format!("línea {}: campos no numéricos", index + 1)),
+            }
+        };
+        if let Some(message) = error {
+            errors.push(message);
+        }
+    }
+    (frames, errors)
+}
+
+/// Ruta nueva junto a la escena, con sufijo si el destino ya existe.
+#[must_use]
+pub(crate) fn export_path(scene: &Path) -> PathBuf {
+    let stem = scene
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("preview");
+    let parent = scene
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for attempt in 0..u32::MAX {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let candidate = parent.join(format!("{stem}.preview{suffix}.txt"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem}.preview-{}.txt", std::process::id()))
+}
+
+/// Exporta la grabación activa sin tocar la escena ni el historial.
+pub(crate) fn export_replay(app: &mut EditorApp) {
+    let Some(session) = app.preview_session() else {
+        app.set_status_level(
+            crate::status::Level::Error,
+            "No hay una sesión de Play activa para exportar",
+        );
+        return;
+    };
+    let count = session.recorded_frames().len();
+    if count == 0 {
+        app.set_status_level(
+            crate::status::Level::Error,
+            "La sesión no tiene frames grabados",
+        );
+        return;
+    }
+    let text = encode(session.recorded_frames(), session.state_hash());
+    // Congela la grabación: la sesión queda reproducible pero sigue en memoria.
+    if let Some(session) = app.preview_session_mut() {
+        session.end_recording();
+    }
+    let path = export_path(&app.path);
+    match atomic_write(&path, &text) {
+        Ok(()) => app.set_status(format!(
+            "Replay exportado: {} ({count} frames)",
+            path.display()
+        )),
+        Err(error) => app.set_status_level(
+            crate::status::Level::Error,
+            format!("No se pudo exportar el replay: {error}"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lunar_editor::preview::PreviewInput;
+
+    fn frame(elapsed_ns: u64, code: u32, value: f32) -> PreviewFrame {
+        PreviewInput::default()
+            .with_key(code, true)
+            .with_cursor(value, -value)
+            .with_scroll(value * 0.5, -value * 0.25)
+            .frame(elapsed_ns)
+    }
+
+    #[test]
+    fn encode_and_parse_round_trip_every_field() {
+        let frames = vec![frame(16_666_667, 2, 12.5), frame(33_333_334, 9, -0.25)];
+        let text = encode(&frames, 0x0123_4567_89ab_cdef);
+        assert_eq!(parse_hash(&text), Some(0x0123_4567_89ab_cdef));
+        let (parsed, errors) = parse(&text);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(parsed, frames);
+    }
+
+    #[test]
+    fn parse_ignores_comments_and_reports_bad_lines() {
+        let good = frame(1, 1, 1.0);
+        let good_line = format!(
+            "{} {} {} {} {} {} {}",
+            good.elapsed_ns(),
+            good.keys(),
+            good.mouse(),
+            good.cursor_x(),
+            good.cursor_y(),
+            good.scroll_x(),
+            good.scroll_y()
+        );
+        let text = format!(
+            "{HEADER}\n# comment\n\n{good_line}\nmal 1 2 3\n7 512 0 0 0 0 0\n0 0 0 0 0 0 0\n5 0 32 0 0 0 0\n1 0 0 NaN 0 0 0\n"
+        );
+        let (frames, errors) = parse(&text);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0], good);
+        assert_eq!(errors.len(), 5, "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("se esperaban 7 campos")),
+            "{errors:?}"
+        );
+        assert!(errors.iter().any(|error| error.contains("teclado")));
+        assert!(errors.iter().any(|error| error.contains("ratón")));
+        assert!(errors.iter().any(|error| error.contains("no finitos")));
+        assert!(errors.iter().any(|error| error.contains("no monótono")));
+    }
+
+    #[test]
+    fn exporting_a_session_does_not_touch_scene_or_history() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar_preview_export_{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let scene_path = root.join("demo.scene.json");
+        let existing = root.join("demo.scene.preview.txt");
+        std::fs::write(&existing, "previo").expect("fichero previo");
+
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.path = scene_path;
+        app.play();
+        app.tick_play(16_666_667.0 / 1_000_000_000.0);
+        let scene_before = app.document.scene().clone();
+        let undo_before = app.document.can_undo();
+
+        export_replay(&mut app);
+
+        assert_eq!(
+            std::fs::read_to_string(&existing).expect("previo"),
+            "previo"
+        );
+        let exported = std::fs::read_to_string(root.join("demo.scene.preview-1.txt"))
+            .expect("replay exportado");
+        assert!(exported.starts_with(HEADER), "{exported}");
+        assert!(exported.contains("# hash "), "{exported}");
+        assert_eq!(
+            exported
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .count(),
+            1
+        );
+        assert!(!app.preview_session().expect("sesión").is_recording());
+        assert_eq!(app.document.scene(), &scene_before);
+        assert_eq!(app.document.can_undo(), undo_before);
+        std::fs::remove_dir_all(&root).expect("limpieza");
+    }
+
+    #[test]
+    fn export_path_never_overwrites_existing_files() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar_preview_e60_{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let scene = root.join("demo.scene.json");
+        let first = root.join("demo.scene.preview.txt");
+        std::fs::write(&first, "previo").expect("fichero previo");
+        assert_eq!(export_path(&scene), root.join("demo.scene.preview-1.txt"));
+        std::fs::write(root.join("demo.scene.preview-1.txt"), "previo").expect("fichero previo");
+        assert_eq!(export_path(&scene), root.join("demo.scene.preview-2.txt"));
+        std::fs::remove_dir_all(&root).expect("limpieza");
+    }
+}

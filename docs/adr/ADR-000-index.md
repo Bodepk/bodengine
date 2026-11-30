@@ -85,6 +85,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [066](ADR-066-fase-5-conexion-observacional.md) | Fase 5 del editor: conexión observacional del Play | Aceptada |
 | [067](ADR-067-adaptador-frames-bridge.md) | Adaptador Rust de frames entre el preview y la bridge (E58) | Aceptada |
 | [068](ADR-068-hud-diagnostico-preview.md) | HUD de diagnóstico del Play (E59) | Aceptada |
+| [069](ADR-069-exportacion-replay-preview.md) | Exportación del replay del Play (E60) | Aceptada |
 
 ## Consecuencias
 

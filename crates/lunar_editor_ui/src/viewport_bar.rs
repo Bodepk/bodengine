@@ -136,7 +136,20 @@ pub(crate) fn help(app: &mut EditorApp, ui: &mut Ui, text: impl Into<String>) {
 /// Las etiquetas visibles son las originales del viewport 2D; el estado y el
 /// tiempo se añaden al panel de ayuda.
 pub(crate) fn play_controls(app: &mut EditorApp, ui: &mut Ui) {
+    let recorded = app
+        .preview_session()
+        .map_or(0, |session| session.recorded_frames().len());
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if app.play_state != PlayState::Stopped && recorded > 0 {
+            let save = ui.button("⬇ Guardar replay");
+            app.viewport_hint.hover(
+                &save,
+                format!("Exportar {recorded} frame(s) a un fichero .preview.txt"),
+            );
+            if save.clicked() {
+                crate::preview_io::export_replay(app);
+            }
+        }
         if app.play_state != PlayState::Stopped {
             let stop = ui.button("■ Stop");
             app.viewport_hint.hover(

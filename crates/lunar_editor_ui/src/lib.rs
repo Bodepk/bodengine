@@ -29,6 +29,7 @@ mod lights;
 mod materials;
 mod play;
 mod prefabs;
+mod preview_io;
 mod recent;
 mod scripts;
 mod settings;
