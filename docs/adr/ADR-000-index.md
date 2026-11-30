@@ -87,6 +87,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [068](ADR-068-hud-diagnostico-preview.md) | HUD de diagnóstico del Play (E59) | Aceptada |
 | [069](ADR-069-exportacion-replay-preview.md) | Exportación del replay del Play (E60) | Aceptada |
 | [070](ADR-070-importacion-reproduccion-preview.md) | Importación y reproducción del replay del Play (E61) | Aceptada |
+| [071](ADR-071-comandos-preview-y-validacion.md) | Comandos de consola `preview` y validación de replays (E62) | Aceptada |
 
 ## Consecuencias
 

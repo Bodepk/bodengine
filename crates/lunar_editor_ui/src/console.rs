@@ -4,10 +4,13 @@
 //! `EditorApp::apply`, de modo que todas las mutaciones siguen siendo
 //! validadas y deshacibles por `lunar_editor`.
 
+use std::path::PathBuf;
+
 use lunar_editor::EditorCommand;
 use lunar_scenes::Component;
 
 use crate::app::EditorApp;
+use crate::play::PlayState;
 use crate::status::Level;
 
 /// Resultado de una línea ejecutada, con severidad para la consola.
@@ -33,6 +36,16 @@ impl CommandOutcome {
     }
 }
 
+/// Subcomandos del contrato de preview accesibles desde la consola (E62).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PreviewAction {
+    Status,
+    Record,
+    Replay { path: Option<String> },
+    Validate { path: Option<String> },
+    Stop,
+}
+
 /// Comandos aceptados por la consola acoplada.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -43,9 +56,12 @@ pub(crate) enum Command {
     Get { id: u64, key: String },
     Save { path: Option<String> },
     Load { path: String },
+    Preview { action: PreviewAction },
 }
 
-const COMMANDS: [&str; 7] = ["spawn", "destroy", "set", "get", "save", "load", "help"];
+const COMMANDS: [&str; 8] = [
+    "spawn", "destroy", "set", "get", "save", "load", "preview", "help",
+];
 
 /// Divide una línea en tokens, respetando comillas simples y dobles.
 fn tokenize(line: &str) -> Result<Vec<String>, String> {
@@ -136,6 +152,44 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
         "load" => match tail {
             [path] => Ok(Command::Load { path: path.clone() }),
             _ => Err("Uso: load <ruta>".to_owned()),
+        },
+        "preview" => match tail {
+            [subcommand] => match subcommand.to_ascii_lowercase().as_str() {
+                "status" => Ok(Command::Preview {
+                    action: PreviewAction::Status,
+                }),
+                "record" => Ok(Command::Preview {
+                    action: PreviewAction::Record,
+                }),
+                "stop" => Ok(Command::Preview {
+                    action: PreviewAction::Stop,
+                }),
+                "replay" => Ok(Command::Preview {
+                    action: PreviewAction::Replay { path: None },
+                }),
+                "validate" => Ok(Command::Preview {
+                    action: PreviewAction::Validate { path: None },
+                }),
+                other => Err(format!(
+                    "Subcomando preview desconocido: {other} (usa status, record, replay, validate o stop)"
+                )),
+            },
+            [subcommand, path] => match subcommand.to_ascii_lowercase().as_str() {
+                "replay" => Ok(Command::Preview {
+                    action: PreviewAction::Replay {
+                        path: Some(path.clone()),
+                    },
+                }),
+                "validate" => Ok(Command::Preview {
+                    action: PreviewAction::Validate {
+                        path: Some(path.clone()),
+                    },
+                }),
+                other => Err(format!(
+                    "«{other}» no acepta ruta; usa preview <status|record|stop>"
+                )),
+            },
+            _ => Err("Uso: preview <status|record|replay|validate|stop> [ruta]".to_owned()),
         },
         other => Err(format!("Comando desconocido: {other}")),
     }
@@ -336,12 +390,55 @@ fn get_value(app: &EditorApp, id: u64, key: &str) -> Result<String, String> {
     }
 }
 
+fn preview_status(app: &EditorApp) -> String {
+    let state = app.play_state;
+    app.preview_session().map_or_else(
+        || "Sin sesión de preview; usa «preview record» o «preview replay»".to_owned(),
+        |session| crate::viewport_bar::preview_hud_text(state, session),
+    )
+}
+
+fn preview_validate(app: &mut EditorApp, path: Option<&str>) -> CommandOutcome {
+    let path = path.map_or_else(|| PathBuf::from(&app.preview_path_text), PathBuf::from);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            let message = format!("No se pudo leer {}: {error}", path.display());
+            app.set_preview_issues(vec![crate::validation::Issue::error(
+                crate::validation::IssueCategory::Preview,
+                None,
+                message.clone(),
+            )]);
+            return CommandOutcome::error(message);
+        }
+    };
+    let (frames, errors) = crate::preview_io::parse(&text);
+    let issues = crate::preview_io::issues(&path, &errors, frames.is_empty());
+    let count = issues.len();
+    let detail = issues
+        .iter()
+        .take(3)
+        .map(|issue| issue.message.clone())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    app.set_preview_issues(issues);
+    if count == 0 {
+        CommandOutcome::info(format!(
+            "Replay válido: {} frame(s) en {}",
+            frames.len(),
+            path.display()
+        ))
+    } else {
+        CommandOutcome::error(format!("Replay inválido ({count}): {detail}"))
+    }
+}
+
 /// Ejecuta un comando ya parseado contra la aplicación.
 #[must_use]
 pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
     match command {
         Command::Help => CommandOutcome::info(
-            "comandos: spawn [nombre] | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta>",
+            "comandos: spawn [nombre] | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta> | preview <status|record|replay|validate|stop> [ruta]",
         ),
         Command::Spawn { name } => {
             let id = crate::helpers::next_entity_id(app.document.scene());
@@ -377,6 +474,30 @@ pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
         Command::Load { path } => match app.console_load(&path) {
             Ok(message) => CommandOutcome::info(message),
             Err(error) => CommandOutcome::error(error),
+        },
+        Command::Preview { action } => match action {
+            PreviewAction::Status => CommandOutcome::info(preview_status(app)),
+            PreviewAction::Record => {
+                if app.play_state != PlayState::Stopped {
+                    CommandOutcome::error("Detén el Play antes de grabar un replay")
+                } else {
+                    app.play();
+                    CommandOutcome::info(app.status_text().to_owned())
+                }
+            }
+            PreviewAction::Replay { path } => match app.load_preview_replay(path.as_deref()) {
+                Ok(message) => CommandOutcome::info(message),
+                Err(error) => CommandOutcome::error(error),
+            },
+            PreviewAction::Validate { path } => preview_validate(app, path.as_deref()),
+            PreviewAction::Stop => {
+                if app.play_state == PlayState::Stopped {
+                    CommandOutcome::info("Preview ya detenido")
+                } else {
+                    app.stop_play();
+                    CommandOutcome::info(app.status_text().to_owned())
+                }
+            }
         },
     }
 }
@@ -428,6 +549,40 @@ mod tests {
                 path: "escena.json".to_owned()
             }
         );
+        assert_eq!(
+            parse("preview status").unwrap(),
+            Command::Preview {
+                action: PreviewAction::Status
+            }
+        );
+        assert_eq!(
+            parse("PREVIEW record").unwrap(),
+            Command::Preview {
+                action: PreviewAction::Record
+            }
+        );
+        assert_eq!(
+            parse("preview replay \"ruta con espacio.txt\"").unwrap(),
+            Command::Preview {
+                action: PreviewAction::Replay {
+                    path: Some("ruta con espacio.txt".to_owned())
+                }
+            }
+        );
+        assert_eq!(
+            parse("preview validate").unwrap(),
+            Command::Preview {
+                action: PreviewAction::Validate { path: None }
+            }
+        );
+        assert_eq!(
+            parse("preview stop").unwrap(),
+            Command::Preview {
+                action: PreviewAction::Stop
+            }
+        );
+        assert!(parse("preview teleport").is_err());
+        assert!(parse("preview status extra").is_err());
         assert!(parse("destroy xx").is_err());
         assert!(parse("teleport 1").is_err());
     }
@@ -435,6 +590,7 @@ mod tests {
     #[test]
     fn completion_only_fires_for_a_unique_prefix() {
         assert_eq!(complete("spa"), Some("spawn ".to_owned()));
+        assert_eq!(complete("pre"), Some("preview ".to_owned()));
         assert_eq!(complete("s"), None);
         assert_eq!(complete("set x"), None);
         assert_eq!(complete("  lo"), Some("load ".to_owned()));
@@ -525,5 +681,132 @@ mod tests {
         assert_eq!(loaded.level, Level::Info, "{}", loaded.message);
         assert_eq!(other.document.scene().entities.len(), 1);
         let _ = std::fs::remove_file(&target);
+    }
+
+    #[test]
+    fn preview_commands_control_the_session_and_publish_validation_issues() {
+        use lunar_editor::preview::{PreviewInput, PreviewSession};
+        use lunar_scenes::Scene;
+
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+
+        let idle = execute(&mut app, parse("preview status").unwrap());
+        assert_eq!(idle.level, Level::Info);
+        assert!(idle.message.contains("Sin sesión"), "{}", idle.message);
+
+        let recorded = execute(&mut app, parse("preview record").unwrap());
+        assert_eq!(recorded.level, Level::Info, "{}", recorded.message);
+        assert_eq!(app.play_state, PlayState::Playing);
+        assert!(
+            app.preview_session()
+                .expect("sesión de grabación")
+                .is_recording()
+        );
+        assert_eq!(
+            execute(&mut app, parse("preview record").unwrap()).level,
+            Level::Error
+        );
+
+        let stopped = execute(&mut app, parse("preview stop").unwrap());
+        assert_eq!(stopped.level, Level::Info);
+        assert_eq!(app.play_state, PlayState::Stopped);
+        assert!(app.preview_session().is_none());
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar_console_preview_{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let frames: Vec<_> = (1..=2)
+            .map(|n| PreviewInput::default().frame(n * 16_666_667))
+            .collect();
+        let mut reference = PreviewSession::start(&Scene::new());
+        assert_eq!(reference.load_frames(&frames), Ok(frames.len()));
+        assert!(reference.start_replay());
+        for _ in 0..frames.len() {
+            reference
+                .step(PreviewInput::default().frame(u64::MAX))
+                .expect("paso de referencia");
+        }
+        let hash = reference.state_hash();
+
+        let replay = root.join("demo.scene.preview.txt");
+        let replay_arg = replay.to_string_lossy().replace('\\', "/");
+        std::fs::write(&replay, crate::preview_io::encode(&frames, hash)).expect("replay");
+        let valid = execute(
+            &mut app,
+            parse(&format!("preview validate \"{replay_arg}\"")).unwrap(),
+        );
+        assert_eq!(valid.level, Level::Info, "{}", valid.message);
+        assert!(valid.message.contains("Replay válido"));
+        assert!(
+            app.validation_issues
+                .iter()
+                .all(|issue| issue.category != crate::validation::IssueCategory::Preview)
+        );
+
+        let broken = root.join("broken.preview.txt");
+        let broken_arg = broken.to_string_lossy().replace('\\', "/");
+        std::fs::write(&broken, "línea mal escrita\n").expect("replay roto");
+        let invalid = execute(
+            &mut app,
+            parse(&format!("preview validate \"{broken_arg}\"")).unwrap(),
+        );
+        assert_eq!(invalid.level, Level::Error, "{}", invalid.message);
+        assert!(app.validation_issues.iter().any(|issue| {
+            issue.category == crate::validation::IssueCategory::Preview
+                && issue.message.contains("línea 1")
+        }));
+
+        let loaded = execute(
+            &mut app,
+            parse(&format!("preview replay \"{replay_arg}\"")).unwrap(),
+        );
+        assert_eq!(loaded.level, Level::Info, "{}", loaded.message);
+        assert_eq!(app.play_state, PlayState::Playing);
+        assert!(
+            app.preview_session()
+                .expect("sesión de replay")
+                .is_replay_playing()
+        );
+        for _ in 0..frames.len() {
+            app.tick_play(16_666_667.0 / 1_000_000_000.0);
+        }
+        assert!(
+            app.status_text().contains("Replay verificado"),
+            "{}",
+            app.status_text()
+        );
+
+        let status = execute(&mut app, parse("preview status").unwrap());
+        assert_eq!(status.level, Level::Info);
+        assert!(status.message.contains("hash"), "{}", status.message);
+
+        let _ = execute(&mut app, parse("preview stop").unwrap());
+        let wrong = root.join("wrong.preview.txt");
+        let wrong_arg = wrong.to_string_lossy().replace('\\', "/");
+        std::fs::write(&wrong, crate::preview_io::encode(&frames, hash ^ 1)).expect("replay");
+        let loaded_wrong = execute(
+            &mut app,
+            parse(&format!("preview replay \"{wrong_arg}\"")).unwrap(),
+        );
+        assert_eq!(loaded_wrong.level, Level::Info);
+        for _ in 0..frames.len() {
+            app.tick_play(16_666_667.0 / 1_000_000_000.0);
+        }
+        assert!(
+            app.status_text().contains("Replay divergente"),
+            "{}",
+            app.status_text()
+        );
+        assert!(app.validation_issues.iter().any(|issue| {
+            issue.category == crate::validation::IssueCategory::Preview
+                && issue.message.contains("Replay divergente")
+        }));
+
+        let _ = execute(&mut app, parse("preview stop").unwrap());
+        std::fs::remove_dir_all(&root).expect("limpieza");
     }
 }

@@ -101,6 +101,8 @@ pub(crate) struct EditorApp {
     pub(crate) validation_issues: Vec<crate::validation::Issue>,
     /// Filtros de la ventana de validación; no se persisten (E55, ADR-062).
     pub(crate) validation_filter: crate::validation::ValidationFilter,
+    /// Incidencias de replay del Play, efímeras y fuera del documento (E62).
+    preview_issues: Vec<crate::validation::Issue>,
     /// Ventana de timeline y su reloj de vista previa; solo se persiste si está abierta (E54).
     pub(crate) show_timeline: bool,
     pub(crate) timeline_state: crate::timeline::TimelineState,
@@ -260,6 +262,7 @@ impl EditorApp {
             show_validation: settings.show_validation,
             validation_issues: Vec::new(),
             validation_filter: crate::validation::ValidationFilter::default(),
+            preview_issues: Vec::new(),
             show_timeline: settings.show_timeline,
             timeline_state: crate::timeline::TimelineState::default(),
             start_time,
@@ -745,6 +748,7 @@ impl EditorApp {
     /// Recalcula el informe de validación sin mutar la escena (E46).
     pub(crate) fn run_validation(&mut self) {
         let text = std::fs::read_to_string(self.script_diagnostics_path()).unwrap_or_default();
+        let preview_issues = self.preview_issues.clone();
         self.validation_issues = crate::validation::validate(
             self.document.scene(),
             &self.assets.entries,
@@ -753,10 +757,27 @@ impl EditorApp {
             &text,
             &self.ui_document,
         );
+        self.validation_issues.extend(preview_issues);
         self.set_status(format!(
             "Validación: {} problema(s)",
             self.validation_issues.len()
         ));
+    }
+
+    /// Publica incidencias del replay en la categoría `Preview` (E62).
+    pub(crate) fn set_preview_issues(&mut self, issues: Vec<crate::validation::Issue>) {
+        self.preview_issues = issues;
+        self.run_validation();
+    }
+
+    /// Retira las incidencias de replay al descartar o reemplazar la sesión.
+    fn clear_preview_issues(&mut self) {
+        if self.preview_issues.is_empty() {
+            return;
+        }
+        self.preview_issues.clear();
+        self.validation_issues
+            .retain(|issue| issue.category != crate::validation::IssueCategory::Preview);
     }
 
     /// Edita un enlace como un único paso de undo, apareado con un comando
@@ -1828,6 +1849,11 @@ impl EditorApp {
         self.set_status(format!("Creada {} (#{id})", template.label()));
     }
 
+    /// Mensaje de estado actual, expuesto a la consola y a las pruebas.
+    pub(crate) fn status_text(&self) -> &str {
+        &self.status
+    }
+
     /// Sesión activa del contrato, expuesta al HUD y a las pruebas.
     pub(crate) fn preview_session(&self) -> Option<&PreviewSession> {
         self.preview_session.as_ref()
@@ -1849,25 +1875,35 @@ impl EditorApp {
 
     /// Importa un replay escrito por E60 y lo reproduce desde la escena actual.
     pub(crate) fn import_preview_replay(&mut self) {
+        match self.load_preview_replay(None) {
+            Ok(message) => self.set_status(message),
+            Err(error) => self.set_status_level(crate::status::Level::Error, error),
+        }
+    }
+
+    /// Carga un replay desde la ruta indicada y devuelve un resultado para la consola.
+    pub(crate) fn load_preview_replay(&mut self, path: Option<&str>) -> Result<String, String> {
+        if let Some(path) = path {
+            self.preview_path_text = path.to_owned();
+        }
         if self.play_state != PlayState::Stopped {
-            self.set_status_level(
-                crate::status::Level::Error,
-                "Detén el Play antes de cargar un replay",
-            );
-            return;
+            return Err("Detén el Play antes de cargar un replay".to_owned());
         }
         let path = PathBuf::from(&self.preview_path_text);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) => {
-                self.set_status_level(
-                    crate::status::Level::Error,
-                    format!("No se pudo leer {}: {error}", path.display()),
-                );
-                return;
+                let message = format!("No se pudo leer {}: {error}", path.display());
+                self.set_preview_issues(vec![crate::validation::Issue::error(
+                    crate::validation::IssueCategory::Preview,
+                    None,
+                    message.clone(),
+                )]);
+                return Err(message);
             }
         };
         let (frames, errors) = crate::preview_io::parse(&text);
+        self.set_preview_issues(crate::preview_io::issues(&path, &errors, frames.is_empty()));
         if !errors.is_empty() {
             let detail = errors
                 .iter()
@@ -1875,33 +1911,29 @@ impl EditorApp {
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(" · ");
-            self.set_status_level(
-                crate::status::Level::Error,
-                format!("Replay inválido ({}): {detail}", errors.len()),
-            );
-            return;
+            return Err(format!("Replay inválido ({}): {detail}", errors.len()));
         }
         if frames.is_empty() {
-            self.set_status_level(
-                crate::status::Level::Error,
-                "El fichero de replay no tiene frames",
-            );
-            return;
+            return Err("El fichero de replay no tiene frames".to_owned());
         }
         let mut session = PreviewSession::start(self.document.scene());
         if let Err(error) = session.load_frames(&frames) {
-            self.set_status_level(
-                crate::status::Level::Error,
-                format!("No se pudo cargar el replay: {error}"),
-            );
-            return;
+            let message = format!("No se pudo cargar el replay: {error}");
+            self.set_preview_issues(vec![crate::validation::Issue::error(
+                crate::validation::IssueCategory::Preview,
+                None,
+                message.clone(),
+            )]);
+            return Err(message);
         }
         if !session.start_replay() {
-            self.set_status_level(
-                crate::status::Level::Error,
-                "No se pudo iniciar la reproducción del replay",
-            );
-            return;
+            let message = "No se pudo iniciar la reproducción del replay".to_owned();
+            self.set_preview_issues(vec![crate::validation::Issue::error(
+                crate::validation::IssueCategory::Preview,
+                None,
+                message.clone(),
+            )]);
+            return Err(message);
         }
         self.preview_session = Some(session);
         self.expected_preview_hash = crate::preview_io::parse_hash(&text);
@@ -1910,11 +1942,11 @@ impl EditorApp {
         self.drag = CanvasDrag::None;
         self.play_time = 0.0;
         self.play_state = PlayState::Playing;
-        self.set_status(format!(
+        Ok(format!(
             "Replay cargado: {} frame(s) desde {}",
             frames.len(),
             path.display()
-        ));
+        ))
     }
 
     /// Captura la escena y comienza la simulación determinista.
@@ -1922,6 +1954,7 @@ impl EditorApp {
         if self.play_state != PlayState::Stopped {
             return;
         }
+        self.clear_preview_issues();
         let mut session = PreviewSession::start(self.document.scene());
         session.begin_recording();
         let bodies = session.body_count();
@@ -1973,6 +2006,7 @@ impl EditorApp {
         self.play_state = PlayState::Stopped;
         self.play_time = 0.0;
         self.expected_preview_hash = None;
+        self.clear_preview_issues();
         self.preview_input = PreviewInput::default();
         self.preview.clear();
         self.drag = CanvasDrag::None;
@@ -2039,14 +2073,18 @@ impl EditorApp {
                         .as_ref()
                         .map_or(0, PreviewSession::state_hash);
                     if actual == expected {
+                        self.set_preview_issues(Vec::new());
                         self.set_status(format!("Replay verificado: hash {actual:016x}"));
                     } else {
-                        self.set_status_level(
-                            crate::status::Level::Error,
-                            format!(
-                                "Replay divergente: esperado {expected:016x}, obtenido {actual:016x}"
-                            ),
+                        let message = format!(
+                            "Replay divergente: esperado {expected:016x}, obtenido {actual:016x}"
                         );
+                        self.set_preview_issues(vec![crate::validation::Issue::error(
+                            crate::validation::IssueCategory::Preview,
+                            None,
+                            format!("{}: {message}", self.preview_path_text),
+                        )]);
+                        self.set_status_level(crate::status::Level::Error, message);
                     }
                 }
             }

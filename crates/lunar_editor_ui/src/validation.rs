@@ -44,10 +44,11 @@ pub(crate) enum IssueCategory {
     Sprite,
     Script,
     Ui,
+    Preview,
 }
 
 impl IssueCategory {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Scene,
         Self::Entity,
         Self::Prefab,
@@ -55,6 +56,7 @@ impl IssueCategory {
         Self::Sprite,
         Self::Script,
         Self::Ui,
+        Self::Preview,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -66,6 +68,7 @@ impl IssueCategory {
             Self::Sprite => "Sprite",
             Self::Script => "Script",
             Self::Ui => "UI",
+            Self::Preview => "Preview",
         }
     }
 }
@@ -687,6 +690,34 @@ mod tests {
             ..ValidationFilter::default()
         };
         assert!(filter_issues(&issues, &nothing).is_empty());
+    }
+
+    #[test]
+    fn preview_issues_are_filterable_and_exportable() {
+        let path = Path::new("demo.scene.preview.txt");
+        let errors = vec!["línea 2: se esperaban 7 campos".to_owned()];
+        let issues = crate::preview_io::issues(path, &errors, false);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, Severity::Error);
+        assert_eq!(issues[0].category, IssueCategory::Preview);
+        assert!(
+            issues[0]
+                .message
+                .contains("demo.scene.preview.txt: línea 2")
+        );
+
+        let preview_only = ValidationFilter {
+            category: Some(IssueCategory::Preview),
+            ..ValidationFilter::default()
+        };
+        assert_eq!(filter_issues(&issues, &preview_only).len(), 1);
+        let scene_only = ValidationFilter {
+            category: Some(IssueCategory::Scene),
+            ..ValidationFilter::default()
+        };
+        assert!(filter_issues(&issues, &scene_only).is_empty());
+        assert!(report_text(Path::new("demo.scene.json"), &issues).contains("[Error] Preview:"));
+        assert_eq!(IssueCategory::ALL.len(), 8);
     }
 
     #[test]

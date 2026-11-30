@@ -93,6 +93,31 @@ pub(crate) fn parse(text: &str) -> (Vec<PreviewFrame>, Vec<String>) {
     (frames, errors)
 }
 
+/// Convierte los errores del codec en incidencias de la categoría `Preview`.
+#[must_use]
+pub(crate) fn issues(
+    path: &Path,
+    errors: &[String],
+    frames_empty: bool,
+) -> Vec<crate::validation::Issue> {
+    let mut issues = Vec::new();
+    for error in errors {
+        issues.push(crate::validation::Issue::error(
+            crate::validation::IssueCategory::Preview,
+            None,
+            format!("{}: {error}", path.display()),
+        ));
+    }
+    if frames_empty && errors.is_empty() {
+        issues.push(crate::validation::Issue::error(
+            crate::validation::IssueCategory::Preview,
+            None,
+            format!("{}: el replay no tiene frames", path.display()),
+        ));
+    }
+    issues
+}
+
 /// Ruta nueva junto a la escena, con sufijo si el destino ya existe.
 #[must_use]
 pub(crate) fn export_path(scene: &Path) -> PathBuf {
