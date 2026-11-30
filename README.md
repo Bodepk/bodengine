@@ -202,5 +202,6 @@ Los diagnósticos (ADR-028) añaden `FrameMetricsCpp` con coste de CPU/render y 
 | H25 | Fase 7 del editor: E68/E69/E70/E71/E72 completados (ADR-078/079/080/081/082/083) | ✅ |
 | H26 | Fase 8 del editor: E73/E74/E75/E76/E77 completados (ADR-084/085/086/087/088/089) | ✅ |
 | H27 | Partición de `app.rs`: E78/E79/E80/E81/E82/E83 completados (ADR-090/091/092/093/094/095) | ✅ |
+| H28 | Presentación GPU de mallas 3D en el bucle C++: E84 (ADR-096) | ⏳ |
 
 Las decisiones y sus consecuencias están en [`docs/adr`](docs/adr/ADR-000-index.md). El historial de versiones está en [`CHANGELOG.md`](CHANGELOG.md). Los textos de licencia del workspace están en `LICENSE-MIT` y `LICENSE-APACHE`.
