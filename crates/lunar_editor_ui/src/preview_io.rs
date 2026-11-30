@@ -12,6 +12,9 @@ use crate::scripts::atomic_write;
 
 const HEADER: &str = "# lunar preview 1";
 
+/// Máximo de frames aceptados al cargar un replay (E70).
+pub(crate) const MAX_REPLAY_FRAMES: usize = 10_000;
+
 /// Texto determinista de una grabación, con la huella de la sesión.
 #[must_use]
 pub(crate) fn encode(frames: &[PreviewFrame], hash: u64) -> String {
@@ -73,6 +76,7 @@ pub(crate) fn parse(text: &str) -> (Vec<PreviewFrame>, Vec<String>) {
         }
     }
     let mut previous_ns = 0_u64;
+    let mut limit_reported = false;
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -105,6 +109,16 @@ pub(crate) fn parse(text: &str) -> (Vec<PreviewFrame>, Vec<String>) {
                         Some(format!("línea {}: máscara de ratón inválida", index + 1))
                     } else if index > 0 && elapsed_ns < previous_ns {
                         Some(format!("línea {}: tiempo no monótono", index + 1))
+                    } else if frames.len() >= MAX_REPLAY_FRAMES {
+                        if limit_reported {
+                            None
+                        } else {
+                            limit_reported = true;
+                            Some(format!(
+                                "línea {}: demasiados frames (máximo {MAX_REPLAY_FRAMES})",
+                                index + 1
+                            ))
+                        }
                     } else {
                         previous_ns = elapsed_ns;
                         frames.push(frame);
@@ -313,6 +327,18 @@ mod tests {
         let (parsed, errors) = parse(&text);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(parsed, frames);
+    }
+
+    #[test]
+    fn parse_stops_accepting_frames_after_the_limit() {
+        let mut text = format!("{HEADER}\n# hash 0000000000000000\n");
+        for elapsed in 0..=MAX_REPLAY_FRAMES {
+            text.push_str(&format!("{elapsed} 0 0 0 0 0 0\n"));
+        }
+        let (frames, errors) = parse(&text);
+        assert_eq!(frames.len(), MAX_REPLAY_FRAMES);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("demasiados frames"), "{}", errors[0]);
     }
 
     #[test]
