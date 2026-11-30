@@ -114,6 +114,11 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [095](ADR-095-particion-app-rs-play-replay.md) | Partición de `app.rs`: play y replay (E83) | Aceptada |
 | [096](ADR-096-presentacion-gpu-mallas.md) | Presentación GPU de mallas 3D en el bucle C++ (E84) | Aceptada |
 | [097](ADR-097-preparacion-verificacion-gpu.md) | Preparación headless de la verificación GPU (E85) | Aceptada |
+| [098](ADR-098-particion-app-rs-draw-scene-io.md) | Partición de `app.rs`: dibujo y ciclo de escena (E86–E88) | Aceptada |
+| [099](ADR-099-persistencia-sesion-editor.md) | Persistencia de la sesión del editor (E89) | Aceptada |
+| [100](ADR-100-paridad-consola.md) | Paridad de comandos de la consola (E90) | Aceptada |
+| [101](ADR-101-sprite-meta-timeline.md) | Edición de `SpriteMeta` desde la timeline (E91) | Aceptada |
+| [102](ADR-102-reconciliacion-prefabs.md) | Reconciliación estructural de prefabs (E92) | Aceptada |
 
 ## Consecuencias
 
