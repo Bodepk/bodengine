@@ -343,10 +343,40 @@ pub(crate) fn broken_paths(scene: &Scene, index: &GuidIndex) -> Vec<String> {
     paths
 }
 
+/// Sufijo de estado al reescribir rutas GUID (E78, ADR-090).
+#[must_use]
+pub(crate) fn describe_guid_changes(rewritten: usize, broken: &[String]) -> String {
+    let mut suffix = String::new();
+    if rewritten > 0 {
+        suffix.push_str(&format!("; {rewritten} ruta(s) GUID actualizada(s)"));
+    }
+    if !broken.is_empty() {
+        suffix.push_str(&format!(
+            "; {} referencia(s) rota(s): {}",
+            broken.len(),
+            broken.join(", ")
+        ));
+    }
+    suffix
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lunar_scenes::{AnimationClip, SceneEntity, SpriteMeta};
+
+    #[test]
+    fn describing_guid_changes_keeps_the_status_suffix_stable() {
+        assert_eq!(describe_guid_changes(0, &[]), "");
+        assert_eq!(
+            describe_guid_changes(2, &["a.png".to_owned(), "b.png".to_owned()]),
+            "; 2 ruta(s) GUID actualizada(s); 2 referencia(s) rota(s): a.png, b.png"
+        );
+        assert_eq!(
+            describe_guid_changes(0, &["a.png".to_owned()]),
+            "; 1 referencia(s) rota(s): a.png"
+        );
+    }
 
     fn guid(seed: u64) -> String {
         generate_guid(seed)

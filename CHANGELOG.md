@@ -70,6 +70,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - E75 del editor y ADR-087: contadores por categoría en el panel de validación, calculados sobre las incidencias visibles.
 - E76 del editor y ADR-088: exportación del informe con nombre único y escritura atómica, disponible también como `validation export [ruta]`.
 - E77 y ADR-089: cierre documental de la Fase 8 del editor (E73–E76), sin cambios de código.
+- E78 del editor y ADR-090: primera partición de `app.rs`, con `sidecar_path` y `describe_guid_changes` movidos a `scripts.rs` y `guids.rs`.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.

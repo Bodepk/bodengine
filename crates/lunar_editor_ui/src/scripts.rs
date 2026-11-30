@@ -14,6 +14,12 @@ pub(crate) const MAP_FILE: &str = "scripts.map.txt";
 /// Nombre del fichero donde el juego C++ escribe los problemas encontrados.
 pub(crate) const DIAGNOSTICS_FILE: &str = "scripts.diagnostics.txt";
 
+/// Ruta de un fichero lateral junto a la escena (E78, ADR-090).
+#[must_use]
+pub(crate) fn sidecar_path(scene: &Path, name: &str) -> PathBuf {
+    scene.parent().unwrap_or_else(|| Path::new(".")).join(name)
+}
+
 /// Comportamiento declarativo disponible en el inspector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Behavior {
@@ -275,6 +281,18 @@ pub(crate) fn diagnostics(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_path_lives_next_to_the_scene() {
+        assert_eq!(
+            sidecar_path(Path::new("assets/demo.scene.json"), MAP_FILE),
+            PathBuf::from("assets/scripts.map.txt")
+        );
+        assert_eq!(
+            sidecar_path(Path::new("demo.scene.json"), DIAGNOSTICS_FILE),
+            PathBuf::from("scripts.diagnostics.txt")
+        );
+    }
 
     #[test]
     fn map_round_trip_is_sorted_and_complete() {

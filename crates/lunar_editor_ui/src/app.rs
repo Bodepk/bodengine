@@ -362,15 +362,11 @@ impl EditorApp {
 
     /// Ruta del fichero lateral de enlaces junto a la escena actual.
     pub(crate) fn script_map_path(&self) -> PathBuf {
-        Self::sidecar_path(&self.path, crate::scripts::MAP_FILE)
+        crate::scripts::sidecar_path(&self.path, crate::scripts::MAP_FILE)
     }
 
     fn script_diagnostics_path(&self) -> PathBuf {
-        Self::sidecar_path(&self.path, crate::scripts::DIAGNOSTICS_FILE)
-    }
-
-    fn sidecar_path(scene: &Path, name: &str) -> PathBuf {
-        scene.parent().unwrap_or_else(|| Path::new(".")).join(name)
+        crate::scripts::sidecar_path(&self.path, crate::scripts::DIAGNOSTICS_FILE)
     }
 
     /// Lee el mapa lateral y los diagnósticos del juego sin tocar la escena.
@@ -390,7 +386,7 @@ impl EditorApp {
 
     /// Ruta del fichero lateral de materiales junto a la escena actual.
     pub(crate) fn material_map_path(&self) -> PathBuf {
-        Self::sidecar_path(&self.path, MATERIAL_MAP_FILE)
+        crate::scripts::sidecar_path(&self.path, MATERIAL_MAP_FILE)
     }
 
     /// Lee materiales y asignaciones sin mutar la escena (E47, ADR-047).
@@ -413,7 +409,7 @@ impl EditorApp {
     }
 
     fn write_materials_for(&mut self, path: &Path) -> Result<(), String> {
-        let sidecar = Self::sidecar_path(path, MATERIAL_MAP_FILE);
+        let sidecar = crate::scripts::sidecar_path(path, MATERIAL_MAP_FILE);
         match crate::scripts::atomic_write(&sidecar, &self.material_map.encode()) {
             Ok(()) => {
                 self.material_map_stamp = crate::import_options::stamp(&sidecar);
@@ -567,7 +563,7 @@ impl EditorApp {
 
     /// Ruta del fichero lateral de luces junto a la escena actual.
     pub(crate) fn light_map_path(&self) -> PathBuf {
-        Self::sidecar_path(&self.path, LIGHT_MAP_FILE)
+        crate::scripts::sidecar_path(&self.path, LIGHT_MAP_FILE)
     }
 
     /// Lee luces y asignaciones sin mutar la escena (E49, ADR-050).
@@ -587,7 +583,7 @@ impl EditorApp {
     }
 
     fn write_lights_for(&mut self, path: &Path) -> Result<(), String> {
-        let sidecar = Self::sidecar_path(path, LIGHT_MAP_FILE);
+        let sidecar = crate::scripts::sidecar_path(path, LIGHT_MAP_FILE);
         match crate::scripts::atomic_write(&sidecar, &self.light_map.encode()) {
             Ok(()) => {
                 self.light_map_stamp = crate::import_options::stamp(&sidecar);
@@ -635,7 +631,7 @@ impl EditorApp {
 
     /// Ruta del fichero lateral de entorno junto a la escena actual.
     pub(crate) fn environment_path(&self) -> PathBuf {
-        Self::sidecar_path(&self.path, crate::environment::FILE)
+        crate::scripts::sidecar_path(&self.path, crate::environment::FILE)
     }
 
     /// Lee el entorno sin mutar la escena (E50, ADR-051).
@@ -648,7 +644,7 @@ impl EditorApp {
     }
 
     fn write_environment_for(&mut self, path: &Path) -> Result<(), String> {
-        let sidecar = Self::sidecar_path(path, crate::environment::FILE);
+        let sidecar = crate::scripts::sidecar_path(path, crate::environment::FILE);
         match crate::scripts::atomic_write(&sidecar, &self.environment.encode()) {
             Ok(()) => {
                 self.environment_stamp = crate::import_options::stamp(&sidecar);
@@ -686,7 +682,7 @@ impl EditorApp {
 
     /// Ruta del sidecar de UI junto a la escena actual (E56, ADR-064).
     pub(crate) fn ui_map_path(&self) -> PathBuf {
-        Self::sidecar_path(&self.path, crate::ui::MAP_FILE)
+        crate::scripts::sidecar_path(&self.path, crate::ui::MAP_FILE)
     }
 
     /// Lee `ui.map.txt` sin mutar la escena y reporta las líneas omitidas.
@@ -705,7 +701,7 @@ impl EditorApp {
     }
 
     fn write_ui_for(&mut self, path: &Path) -> Result<(), String> {
-        let sidecar = Self::sidecar_path(path, crate::ui::MAP_FILE);
+        let sidecar = crate::scripts::sidecar_path(path, crate::ui::MAP_FILE);
         match crate::scripts::atomic_write(&sidecar, &self.ui_document.encode()) {
             Ok(()) => {
                 self.ui_map_stamp = crate::import_options::stamp(&sidecar);
@@ -1194,7 +1190,7 @@ impl EditorApp {
                 self.load_ui();
                 self.refresh_guids();
                 let (rewritten, broken) = self.rewrite_asset_paths();
-                let suffix = Self::describe_guid_changes(rewritten, &broken);
+                let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
                 self.set_status(format!("Abierta {path:?}{suffix}"));
                 self.remember(path);
             }
@@ -1246,7 +1242,7 @@ impl EditorApp {
 
     /// Escribe el mapa lateral tras un guardado correcto de la escena.
     fn write_scripts_for(&mut self, path: &Path) -> Result<(), String> {
-        let sidecar = Self::sidecar_path(path, crate::scripts::MAP_FILE);
+        let sidecar = crate::scripts::sidecar_path(path, crate::scripts::MAP_FILE);
         match crate::scripts::atomic_write(&sidecar, &self.script_map.encode()) {
             Ok(()) => {
                 self.script_map_stamp = crate::import_options::stamp(&sidecar);
@@ -1262,7 +1258,7 @@ impl EditorApp {
         }
         self.refresh_guids();
         let (rewritten, broken) = self.rewrite_asset_paths();
-        let suffix = Self::describe_guid_changes(rewritten, &broken);
+        let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
         match self.document.save_to_path(&path) {
             Ok(()) => {
                 self.path = path.clone();
@@ -1303,7 +1299,7 @@ impl EditorApp {
         }
         self.refresh_guids();
         let (rewritten, broken) = self.rewrite_asset_paths();
-        let suffix = Self::describe_guid_changes(rewritten, &broken);
+        let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
         match self.document.save_to_path(&target) {
             Ok(()) => {
                 self.path = target.clone();
@@ -1343,7 +1339,7 @@ impl EditorApp {
                 self.load_ui();
                 self.refresh_guids();
                 let (rewritten, broken) = self.rewrite_asset_paths();
-                let suffix = Self::describe_guid_changes(rewritten, &broken);
+                let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
                 self.remember(path.clone());
                 Ok(format!("Abierta {path:?}{suffix}"))
             }
@@ -1665,28 +1661,13 @@ impl EditorApp {
         }
     }
 
-    fn describe_guid_changes(rewritten: usize, broken: &[String]) -> String {
-        let mut suffix = String::new();
-        if rewritten > 0 {
-            suffix.push_str(&format!("; {rewritten} ruta(s) GUID actualizada(s)"));
-        }
-        if !broken.is_empty() {
-            suffix.push_str(&format!(
-                "; {} referencia(s) rota(s): {}",
-                broken.len(),
-                broken.join(", ")
-            ));
-        }
-        suffix
-    }
-
     pub(crate) fn reload_assets(&mut self, ctx: &Context) {
         self.assets = AssetLibrary::new(PathBuf::from(&self.assets_root_text));
         self.assets.reload(ctx);
         self.rebuild_guids();
         self.load_materials();
         let (rewritten, broken) = self.rewrite_asset_paths();
-        let suffix = Self::describe_guid_changes(rewritten, &broken);
+        let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
         let status = match &self.assets.error {
             Some(error) => error.clone(),
             None => format!(
@@ -1756,7 +1737,7 @@ impl EditorApp {
         self.asset_options_path = None;
         self.refresh_asset_options();
         let (rewritten, broken) = self.rewrite_asset_paths();
-        let suffix = Self::describe_guid_changes(rewritten, &broken);
+        let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
         let message = if missing.is_empty() {
             format!(
                 "Reimportado(s): {} asset(s) cambiado(s){suffix}",
