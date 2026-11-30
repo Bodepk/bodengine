@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use egui::{Context, Ui};
-use lunar_editor::preview::{PREVIEW_MAX_STEP, PreviewInput, PreviewSession};
+use lunar_editor::preview::{PreviewInput, PreviewSession};
 use lunar_editor::{EditorCommand, EditorDocument, EditorError};
 use lunar_scenes::{Component, SceneEntity, SceneError, Transform, normalize_asset_path};
 
@@ -18,7 +18,7 @@ use crate::import_options::{ImportOptions, ReimportWatcher};
 use crate::layout;
 use crate::lights::{Light, LightMap, MAP_FILE as LIGHT_MAP_FILE};
 use crate::materials::{MAP_FILE as MATERIAL_MAP_FILE, Material, MaterialLibrary, MaterialMap};
-use crate::play::{PlayState, PreviewVerification, input_from_ctx};
+use crate::play::{PlayState, PreviewVerification};
 use crate::recent;
 use crate::status::{ConsoleFilter, LogEntry};
 use crate::tools::{EntityTemplate, TransformMode, TransformSpace};
@@ -187,10 +187,10 @@ pub(crate) struct EditorApp {
     pub(crate) preview: HashMap<u64, Transform>,
     pub(crate) play_state: PlayState,
     pub(crate) play_time: f32,
-    preview_session: Option<PreviewSession>,
-    preview_input: PreviewInput,
+    pub(crate) preview_session: Option<PreviewSession>,
+    pub(crate) preview_input: PreviewInput,
     pub(crate) preview_path_text: String,
-    expected_preview_hash: Option<u64>,
+    pub(crate) expected_preview_hash: Option<u64>,
     pub(crate) preview_verification: PreviewVerification,
     pub(crate) pending_action: Option<PendingAction>,
     pub(crate) save_as_open: bool,
@@ -770,7 +770,7 @@ impl EditorApp {
     }
 
     /// Retira las incidencias de replay al descartar o reemplazar la sesión.
-    fn clear_preview_issues(&mut self) {
+    pub(crate) fn clear_preview_issues(&mut self) {
         self.preview_issues.clear();
         self.validation_issues
             .retain(|issue| issue.category != crate::validation::IssueCategory::Preview);
@@ -1632,27 +1632,12 @@ impl EditorApp {
 
     /// Captura el input de `egui` para el siguiente frame del contrato.
     fn capture_play_input(&mut self, ctx: &Context) {
-        self.preview_input = if self.play_state == PlayState::Playing {
-            input_from_ctx(ctx)
-        } else {
-            PreviewInput::default()
-        };
+        crate::play::capture_input(self, ctx);
     }
 
     /// Exporta la grabación activa; sin ruta, junto a la escena (E63/E68).
     pub(crate) fn export_preview_replay(&mut self, path: Option<&str>) -> Result<String, String> {
-        match crate::preview_io::export_replay_to(self, path) {
-            Ok((path, count)) => {
-                let message = format!("Replay exportado: {} ({count} frames)", path.display());
-                self.remember_preview_path(path.to_string_lossy().into_owned());
-                self.set_status(message.clone());
-                Ok(message)
-            }
-            Err(error) => {
-                self.set_status_level(crate::status::Level::Error, error.clone());
-                Err(error)
-            }
-        }
+        crate::play::export_replay(self, path)
     }
 
     /// Exporta el informe de validación con nombre único (E76).
@@ -1675,172 +1660,32 @@ impl EditorApp {
 
     /// Valida el replay configurado y publica sus incidencias (E65).
     pub(crate) fn validate_preview_replay(&mut self) -> Result<String, String> {
-        let path = PathBuf::from(&self.preview_path_text);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("No se pudo leer {}: {error}", path.display()))?;
-        let (frames, errors) = crate::preview_io::parse(&text);
-        let issues = crate::preview_io::issues(&path, &errors, frames.is_empty());
-        let count = issues.len();
-        let detail = issues
-            .iter()
-            .take(3)
-            .map(|issue| issue.message.clone())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        self.set_preview_issues(issues);
-        if count == 0 {
-            Ok(format!(
-                "Replay válido: {} frame(s) en {}",
-                frames.len(),
-                path.display()
-            ))
-        } else {
-            Err(format!("Replay inválido ({count}): {detail}"))
-        }
+        crate::play::validate_replay(self)
     }
 
     /// Importa un replay escrito por E60 y lo reproduce desde la escena actual.
     pub(crate) fn import_preview_replay(&mut self) {
-        match self.load_preview_replay(None) {
-            Ok(message) => self.set_status(message),
-            Err(error) => self.set_status_level(crate::status::Level::Error, error),
-        }
+        crate::play::import_replay(self);
     }
 
     /// Carga un replay desde la ruta indicada y devuelve un resultado para la consola.
     pub(crate) fn load_preview_replay(&mut self, path: Option<&str>) -> Result<String, String> {
-        if let Some(path) = path {
-            self.remember_preview_path(path);
-        }
-        if self.play_state != PlayState::Stopped {
-            return Err("Detén el Play antes de cargar un replay".to_owned());
-        }
-        let path = PathBuf::from(&self.preview_path_text);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) => {
-                let message = format!("No se pudo leer {}: {error}", path.display());
-                self.set_preview_issues(vec![crate::validation::Issue::error(
-                    crate::validation::IssueCategory::Preview,
-                    None,
-                    message.clone(),
-                )]);
-                return Err(message);
-            }
-        };
-        let (frames, errors) = crate::preview_io::parse(&text);
-        self.set_preview_issues(crate::preview_io::issues(&path, &errors, frames.is_empty()));
-        if !errors.is_empty() {
-            let detail = errors
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" · ");
-            return Err(format!("Replay inválido ({}): {detail}", errors.len()));
-        }
-        if frames.is_empty() {
-            return Err("El fichero de replay no tiene frames".to_owned());
-        }
-        let mut session = PreviewSession::start(self.document.scene());
-        if let Err(error) = session.load_frames(&frames) {
-            let message = format!("No se pudo cargar el replay: {error}");
-            self.set_preview_issues(vec![crate::validation::Issue::error(
-                crate::validation::IssueCategory::Preview,
-                None,
-                message.clone(),
-            )]);
-            return Err(message);
-        }
-        if !session.start_replay() {
-            let message = "No se pudo iniciar la reproducción del replay".to_owned();
-            self.set_preview_issues(vec![crate::validation::Issue::error(
-                crate::validation::IssueCategory::Preview,
-                None,
-                message.clone(),
-            )]);
-            return Err(message);
-        }
-        self.preview_session = Some(session);
-        self.expected_preview_hash = crate::preview_io::parse_hash(&text);
-        self.preview_verification = PreviewVerification::Pending;
-        self.preview_input = PreviewInput::default();
-        self.preview.clear();
-        self.drag = CanvasDrag::None;
-        self.play_time = 0.0;
-        self.play_state = PlayState::Playing;
-        Ok(format!(
-            "Replay cargado: {} frame(s) desde {}",
-            frames.len(),
-            path.display()
-        ))
+        crate::play::load_replay(self, path)
     }
 
     /// Captura la escena y comienza la simulación determinista.
     pub(crate) fn play(&mut self) {
-        if self.play_state != PlayState::Stopped {
-            return;
-        }
-        self.clear_preview_issues();
-        let mut session = PreviewSession::start(self.document.scene());
-        session.begin_recording();
-        let bodies = session.body_count();
-        self.preview_session = Some(session);
-        self.expected_preview_hash = None;
-        self.preview_verification = PreviewVerification::Pending;
-        self.preview_input = PreviewInput::default();
-        self.preview.clear();
-        self.drag = CanvasDrag::None;
-        self.play_time = 0.0;
-        self.play_state = PlayState::Playing;
-        self.set_status(format!("Play: {bodies} cuerpo(s) dinámico(s)"));
+        crate::play::start(self);
     }
 
     /// Alterna entre juego y pausa. Sin efecto con la simulación detenida.
     pub(crate) fn toggle_pause(&mut self) {
-        match self.play_state {
-            PlayState::Playing => {
-                self.play_state = PlayState::Paused;
-                self.preview_input = PreviewInput::default();
-                self.set_status("Play en pausa");
-            }
-            PlayState::Paused => {
-                self.play_state = PlayState::Playing;
-                self.set_status("Play reanudado");
-            }
-            PlayState::Stopped => {}
-        }
+        crate::play::toggle_pause(self);
     }
 
     /// Descarta la sesión y vuelve al modo edición.
     pub(crate) fn stop_play(&mut self) {
-        if self.play_state == PlayState::Stopped {
-            return;
-        }
-        if let Some(session) = self.preview_session.take()
-            && self.document.scene() != session.snapshot()
-        {
-            // La sesión solo escribe en `preview`, así que esto no debería
-            // ocurrir. Se restaura solo en ese caso para no perder el historial
-            // de undo/redo en el camino normal (E6).
-            match EditorDocument::from_scene(session.snapshot().clone()) {
-                Ok(document) => {
-                    self.document = document;
-                    self.selection_anchor = None;
-                }
-                Err(error) => self.set_status(format!("No se pudo restaurar: {error}")),
-            }
-        }
-        self.play_state = PlayState::Stopped;
-        self.play_time = 0.0;
-        self.expected_preview_hash = None;
-        self.preview_verification = PreviewVerification::Pending;
-        self.clear_preview_issues();
-        self.preview_input = PreviewInput::default();
-        self.preview.clear();
-        self.drag = CanvasDrag::None;
-        self.view3d_drag = Drag3D::None;
-        self.set_status("Play detenido; vista previa descartada");
+        crate::play::stop(self);
     }
 
     /// Avanza la vista previa de la timeline sin mutar la escena (E42).
@@ -1862,96 +1707,12 @@ impl EditorApp {
 
     /// Avanza la sesión del contrato. Los cambios viven en `preview`, nunca en la escena.
     pub(crate) fn tick_play(&mut self, dt: f32) {
-        if self.play_state != PlayState::Playing {
-            return;
-        }
-        let replaying_before = self
-            .preview_session
-            .as_ref()
-            .is_some_and(PreviewSession::is_replay_playing);
-        let frame = {
-            let Some(session) = self.preview_session.as_ref() else {
-                return;
-            };
-            let step = dt.clamp(0.0, PREVIEW_MAX_STEP);
-            let elapsed_ns = session
-                .elapsed_ns()
-                .saturating_add((step * 1_000_000_000.0) as u64);
-            self.preview_input.frame(elapsed_ns)
-        };
-        let result = {
-            let Some(session) = self.preview_session.as_mut() else {
-                return;
-            };
-            session.step(frame)
-        };
-        match result {
-            Ok(step) => {
-                self.preview = step.transforms.into_iter().collect();
-                if let Some(session) = self.preview_session.as_ref() {
-                    self.play_time = session.play_time();
-                }
-                let replay_finished = replaying_before
-                    && self
-                        .preview_session
-                        .as_ref()
-                        .is_some_and(|session| !session.is_replay_playing());
-                if replay_finished && let Some(expected) = self.expected_preview_hash.take() {
-                    let actual = self
-                        .preview_session
-                        .as_ref()
-                        .map_or(0, PreviewSession::state_hash);
-                    if actual == expected {
-                        self.preview_verification =
-                            PreviewVerification::Verified { expected, actual };
-                        self.set_preview_issues(Vec::new());
-                        self.set_status(format!("Replay verificado: hash {actual:016x}"));
-                    } else {
-                        self.preview_verification =
-                            PreviewVerification::Divergent { expected, actual };
-                        let message = format!(
-                            "Replay divergente: esperado {expected:016x}, obtenido {actual:016x}"
-                        );
-                        self.set_preview_issues(vec![crate::validation::Issue::error(
-                            crate::validation::IssueCategory::Preview,
-                            None,
-                            format!("{}: {message}", self.preview_path_text),
-                        )]);
-                        self.set_status_level(crate::status::Level::Error, message);
-                    }
-                }
-            }
-            Err(error) => {
-                self.set_status_level(crate::status::Level::Error, error.to_string());
-            }
-        }
+        crate::play::tick(self, dt);
     }
 
     /// Carga un replay soltado desde el sistema de archivos (E66).
     fn handle_dropped_preview_files(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<PathBuf> = ctx.input(|input| {
-            input
-                .raw
-                .dropped_files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect()
-        });
-        let Some(path) = crate::preview_io::preview_path_from_dropped(&dropped) else {
-            return;
-        };
-        if self.play_state != PlayState::Stopped {
-            self.set_status_level(
-                crate::status::Level::Error,
-                "Detén el Play antes de cargar un replay soltado",
-            );
-            return;
-        }
-        self.remember_preview_path(path.to_string_lossy().into_owned());
-        match self.load_preview_replay(None) {
-            Ok(message) => self.set_status(message),
-            Err(error) => self.set_status_level(crate::status::Level::Error, error),
-        }
+        crate::play::handle_dropped_files(self, ctx);
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
