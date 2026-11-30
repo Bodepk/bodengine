@@ -50,6 +50,7 @@ pub(crate) enum PreviewAction {
 pub(crate) enum Command {
     Help,
     Spawn { name: Option<String> },
+    Select { id: u64 },
     Destroy { id: u64 },
     Set { id: u64, key: String, value: String },
     Get { id: u64, key: String },
@@ -58,8 +59,8 @@ pub(crate) enum Command {
     Preview { action: PreviewAction },
 }
 
-const COMMANDS: [&str; 8] = [
-    "spawn", "destroy", "set", "get", "save", "load", "preview", "help",
+const COMMANDS: [&str; 9] = [
+    "spawn", "select", "destroy", "set", "get", "save", "load", "preview", "help",
 ];
 
 /// Divide una línea en tokens, respetando comillas simples y dobles.
@@ -122,6 +123,10 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
         "spawn" => Ok(Command::Spawn {
             name: tail.first().cloned(),
         }),
+        "select" => match tail {
+            [id] => Ok(Command::Select { id: parse_id(id)? }),
+            _ => Err("Uso: select <id>".to_owned()),
+        },
         "destroy" => match tail {
             [id] => Ok(Command::Destroy { id: parse_id(id)? }),
             _ => Err("Uso: destroy <id>".to_owned()),
@@ -420,7 +425,7 @@ fn preview_validate(app: &mut EditorApp, path: Option<&str>) -> CommandOutcome {
 pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
     match command {
         Command::Help => CommandOutcome::info(
-            "comandos: spawn [nombre] | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta> | preview <status|record|export|replay|validate|stop> [ruta]",
+            "comandos: spawn [nombre] | select <id> | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta> | preview <status|record|export|replay|validate|stop> [ruta]",
         ),
         Command::Spawn { name } => {
             let id = crate::helpers::next_entity_id(app.document.scene());
@@ -431,6 +436,13 @@ pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
                 }
                 Err(error) => CommandOutcome::error(error),
             }
+        }
+        Command::Select { id } => {
+            if entity(app, id).is_err() {
+                return CommandOutcome::error(format!("Entidad #{id} no encontrada"));
+            }
+            app.select_clicked(id, false, false);
+            CommandOutcome::info(format!("Entidad #{id} seleccionada"))
         }
         Command::Destroy { id } => {
             if entity(app, id).is_err() {
@@ -512,6 +524,7 @@ mod tests {
                 name: Some("nave".to_owned())
             }
         );
+        assert_eq!(parse("select 3").unwrap(), Command::Select { id: 3 });
         assert_eq!(parse("destroy 3").unwrap(), Command::Destroy { id: 3 });
         assert_eq!(
             parse("set 3 x -1.5").unwrap(),
@@ -659,6 +672,30 @@ mod tests {
             Level::Info
         );
         assert!(app.document.scene().entities.is_empty());
+    }
+
+    #[test]
+    fn select_command_focuses_entity_and_keeps_anchor() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let spawned = execute(&mut app, parse("spawn nave").unwrap());
+        assert_eq!(spawned.level, Level::Info);
+        let id = app.document.scene().entities[0].id;
+        app.clear_selection();
+
+        let missing = execute(&mut app, parse("select 999").unwrap());
+        assert_eq!(missing.level, Level::Error);
+        assert!(app.document.selection().is_empty());
+
+        let selected = execute(&mut app, parse(&format!("select {id}")).unwrap());
+        assert_eq!(selected.level, Level::Info, "{}", selected.message);
+        assert_eq!(app.document.selection(), &[id]);
+        assert_eq!(app.selection_anchor, Some(id));
+
+        let before = app.document.scene().clone();
+        let again = execute(&mut app, parse(&format!("select {id}")).unwrap());
+        assert_eq!(again.level, Level::Info);
+        assert_eq!(app.document.scene(), &before);
     }
 
     #[test]
