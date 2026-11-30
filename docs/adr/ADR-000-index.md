@@ -81,6 +81,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [062](ADR-062-validacion-accionable.md) | Validación accionable: filtros y exportación | Aceptada |
 | [063](ADR-063-barra-viewport-iconos-ayuda.md) | Barra del viewport compacta y ayuda por hover | Aceptada |
 | [064](ADR-064-editor-ui-editor-owned.md) | Editor de UI del juego como datos editor-owned (E56) | Aceptada |
+| [065](ADR-065-preview-contrato-bridge.md) | Contrato de vista previa compatible con la bridge (E57) | Aceptada |
 
 ## Consecuencias
 

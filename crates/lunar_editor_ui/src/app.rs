@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use egui::{Context, Ui};
+use lunar_editor::preview::{PREVIEW_MAX_STEP, PreviewInput, PreviewSession};
 use lunar_editor::{EditorCommand, EditorDocument, EditorError};
-use lunar_scenes::{Component, Scene, SceneEntity, SceneError, Transform, normalize_asset_path};
+use lunar_scenes::{Component, SceneEntity, SceneError, Transform, normalize_asset_path};
 
 use crate::assets::{AssetKind, AssetLibrary, AssetView, assets_ui};
 use crate::canvas::{CanvasDrag, canvas_ui};
@@ -18,7 +19,7 @@ use crate::import_options::{ImportOptions, ReimportWatcher};
 use crate::layout;
 use crate::lights::{Light, LightMap, MAP_FILE as LIGHT_MAP_FILE};
 use crate::materials::{MAP_FILE as MATERIAL_MAP_FILE, Material, MaterialLibrary, MaterialMap};
-use crate::play::{PlayState, dynamic_ids, floor_y, step_vertical};
+use crate::play::{PlayState, input_from_ctx};
 use crate::recent;
 use crate::status::{ConsoleFilter, LogEntry};
 use crate::tools::{EntityTemplate, TransformMode, TransformSpace};
@@ -183,9 +184,8 @@ pub(crate) struct EditorApp {
     pub(crate) preview: HashMap<u64, Transform>,
     pub(crate) play_state: PlayState,
     pub(crate) play_time: f32,
-    pub(crate) play_velocities: HashMap<u64, f32>,
-    play_floor: f32,
-    play_snapshot: Option<Scene>,
+    preview_session: Option<PreviewSession>,
+    preview_input: PreviewInput,
     pub(crate) pending_action: Option<PendingAction>,
     pub(crate) save_as_open: bool,
     pub(crate) save_as_buffer: String,
@@ -325,9 +325,8 @@ impl EditorApp {
             preview: HashMap::new(),
             play_state: PlayState::Stopped,
             play_time: 0.0,
-            play_velocities: HashMap::new(),
-            play_floor: 0.0,
-            play_snapshot: None,
+            preview_session: None,
+            preview_input: PreviewInput::default(),
             pending_action: None,
             save_as_open: false,
             save_as_buffer: path_text.clone(),
@@ -1821,25 +1820,36 @@ impl EditorApp {
         self.set_status(format!("Creada {} (#{id})", template.label()));
     }
 
-    /// Captura la escena y comienza la simulación local.
+    /// Sesión activa del contrato, expuesta para las pruebas del adaptador.
+    #[cfg(test)]
+    pub(crate) fn preview_session(&self) -> Option<&PreviewSession> {
+        self.preview_session.as_ref()
+    }
+
+    /// Captura el input de `egui` para el siguiente frame del contrato.
+    fn capture_play_input(&mut self, ctx: &Context) {
+        self.preview_input = if self.play_state == PlayState::Playing {
+            input_from_ctx(ctx)
+        } else {
+            PreviewInput::default()
+        };
+    }
+
+    /// Captura la escena y comienza la simulación determinista.
     pub(crate) fn play(&mut self) {
         if self.play_state != PlayState::Stopped {
             return;
         }
-        self.play_snapshot = Some(self.document.scene().clone());
-        self.play_velocities = dynamic_ids(self.document.scene())
-            .into_iter()
-            .map(|id| (id, 0.0))
-            .collect();
-        self.play_floor = floor_y(self.document.scene());
+        let mut session = PreviewSession::start(self.document.scene());
+        session.begin_recording();
+        let bodies = session.body_count();
+        self.preview_session = Some(session);
+        self.preview_input = PreviewInput::default();
         self.preview.clear();
         self.drag = CanvasDrag::None;
         self.play_time = 0.0;
         self.play_state = PlayState::Playing;
-        self.set_status(format!(
-            "Play: {} cuerpo(s) dinámico(s)",
-            self.play_velocities.len()
-        ));
+        self.set_status(format!("Play: {bodies} cuerpo(s) dinámico(s)"));
     }
 
     /// Alterna entre juego y pausa. Sin efecto con la simulación detenida.
@@ -1847,6 +1857,7 @@ impl EditorApp {
         match self.play_state {
             PlayState::Playing => {
                 self.play_state = PlayState::Paused;
+                self.preview_input = PreviewInput::default();
                 self.set_status("Play en pausa");
             }
             PlayState::Paused => {
@@ -1857,18 +1868,18 @@ impl EditorApp {
         }
     }
 
-    /// Restaura la instantánea y vuelve al modo edición.
+    /// Descarta la sesión y vuelve al modo edición.
     pub(crate) fn stop_play(&mut self) {
         if self.play_state == PlayState::Stopped {
             return;
         }
-        if let Some(snapshot) = self.play_snapshot.take()
-            && self.document.scene() != &snapshot
+        if let Some(session) = self.preview_session.take()
+            && self.document.scene() != session.snapshot()
         {
-            // La simulación solo escribe en `preview`, así que esto no debería
+            // La sesión solo escribe en `preview`, así que esto no debería
             // ocurrir. Se restaura solo en ese caso para no perder el historial
             // de undo/redo en el camino normal (E6).
-            match EditorDocument::from_scene(snapshot) {
+            match EditorDocument::from_scene(session.snapshot().clone()) {
                 Ok(document) => {
                     self.document = document;
                     self.selection_anchor = None;
@@ -1878,7 +1889,7 @@ impl EditorApp {
         }
         self.play_state = PlayState::Stopped;
         self.play_time = 0.0;
-        self.play_velocities.clear();
+        self.preview_input = PreviewInput::default();
         self.preview.clear();
         self.drag = CanvasDrag::None;
         self.view3d_drag = Drag3D::None;
@@ -1902,37 +1913,37 @@ impl EditorApp {
         crate::timeline::advance(&mut self.timeline_state, dt, &clip);
     }
 
-    /// Avanza la simulación. Los cambios viven en `preview`, nunca en la escena.
+    /// Avanza la sesión del contrato. Los cambios viven en `preview`, nunca en la escena.
     pub(crate) fn tick_play(&mut self, dt: f32) {
         if self.play_state != PlayState::Playing {
             return;
         }
-        let step = dt.clamp(0.0, crate::play::MAX_STEP);
-        self.play_time += step;
-        let ids: Vec<u64> = self.play_velocities.keys().copied().collect();
-        for id in ids {
-            let Some(original) = self
-                .document
-                .scene()
-                .entities
-                .iter()
-                .find(|entity| entity.id == id)
-                .map(|entity| entity.transform)
-            else {
-                continue;
+        let frame = {
+            let Some(session) = self.preview_session.as_ref() else {
+                return;
             };
-            let velocity = self.play_velocities.get(&id).copied().unwrap_or(0.0);
-            let current_y = self
-                .preview
-                .get(&id)
-                .map_or(original.translation[1], |transform| {
-                    transform.translation[1]
-                });
-            let (y, velocity) = step_vertical(current_y, velocity, step, self.play_floor);
-            self.play_velocities.insert(id, velocity);
-            let mut transform = original;
-            transform.translation[1] = y;
-            self.preview.insert(id, transform);
+            let step = dt.clamp(0.0, PREVIEW_MAX_STEP);
+            let elapsed_ns = session
+                .elapsed_ns()
+                .saturating_add((step * 1_000_000_000.0) as u64);
+            self.preview_input.frame(elapsed_ns)
+        };
+        let result = {
+            let Some(session) = self.preview_session.as_mut() else {
+                return;
+            };
+            session.step(frame)
+        };
+        match result {
+            Ok(step) => {
+                self.preview = step.transforms.into_iter().collect();
+                if let Some(session) = self.preview_session.as_ref() {
+                    self.play_time = session.play_time();
+                }
+            }
+            Err(error) => {
+                self.set_status_level(crate::status::Level::Error, error.to_string());
+            }
         }
     }
 
@@ -2084,6 +2095,7 @@ impl EditorApp {
         let ctx = ctx.clone();
         let dt = ctx.input(|input| input.stable_dt);
         let now_ms = (ctx.input(|input| input.time) * 1000.0) as u64;
+        self.capture_play_input(&ctx);
         self.tick_play(dt);
         self.tick_timeline(dt);
         self.tick_reimport(&ctx, now_ms);
@@ -2188,7 +2200,7 @@ impl EditorApp {
 mod tests {
     use super::*;
     use crate::assets::AssetEntry;
-    use lunar_scenes::{BodyType, SceneEntity, Shape2D};
+    use lunar_scenes::{BodyType, Scene, SceneEntity, Shape2D};
 
     fn scene_with_dynamic_entity() -> Scene {
         let mut entity = SceneEntity::new(1);
@@ -2467,7 +2479,7 @@ mod tests {
         app.document = EditorDocument::from_scene(scene_with_dynamic_entity()).unwrap();
         app.play();
         assert_eq!(app.play_state, PlayState::Playing);
-        assert_eq!(app.play_velocities.len(), 1);
+        assert_eq!(app.preview_session().unwrap().body_count(), 1);
 
         app.tick_play(0.1);
         let moved = app.preview[&1].translation[1];
@@ -2492,7 +2504,7 @@ mod tests {
         app.stop_play();
         assert_eq!(app.play_state, PlayState::Stopped);
         assert!(app.preview.is_empty());
-        assert!(app.play_velocities.is_empty());
+        assert!(app.preview_session().is_none());
         assert_eq!(
             app.document.scene().entities[0].transform.translation[1],
             3.0

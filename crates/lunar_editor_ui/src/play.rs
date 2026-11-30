@@ -1,13 +1,13 @@
-//! Simulación local del editor para Play/Pause/Stop (decisión C).
+//! Adaptador de `egui` al contrato de vista previa de `lunar_editor` (ADR-065).
 //!
-//! No sustituye al runtime ni abre dispositivos: integra la gravedad sobre las
-//! entidades con `Collider2D` dinámico y escribe las posiciones en el mapa de
-//! vistas previas del lienzo. La escena del documento no se toca mientras se
-//! reproduce; `Stop` la restaura desde la instantánea capturada al empezar.
+//! `PlayState` y sus etiquetas siguen viviendo aquí para la barra del viewport;
+//! la simulación la hace `PreviewSession`, con frames del mismo esquema que la
+//! bridge. No se abre ventana, dispositivo ni hilo, y la escena no se muta.
 
-use lunar_scenes::{BodyType, Component, Scene};
+use egui::{Context, Key, PointerButton};
+use lunar_editor::preview::PreviewInput;
 
-/// Estado de la reproducción.
+/// Estado de la reproducción que muestra la interfaz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PlayState {
     #[default]
@@ -27,127 +27,58 @@ impl PlayState {
     }
 }
 
-/// Gravedad en unidades de mundo por segundo al cuadrado (Y crece arriba).
-pub(crate) const GRAVITY: f32 = -9.81;
-/// Margen por debajo del colisionador más bajo para situar el suelo.
-pub(crate) const FLOOR_MARGIN: f32 = 1.0;
-/// Paso máximo para que un tirón de frame no haga saltar la simulación.
-pub(crate) const MAX_STEP: f32 = 1.0 / 15.0;
-
-/// Ids con colisionador dinámico, en orden de escena.
-#[must_use]
-pub(crate) fn dynamic_ids(scene: &Scene) -> Vec<u64> {
-    scene
-        .entities
-        .iter()
-        .filter(|entity| {
-            entity.components.iter().any(|component| {
-                matches!(
-                    component,
-                    Component::Collider2D {
-                        body: BodyType::Dynamic,
-                        ..
-                    }
-                )
-            })
-        })
-        .map(|entity| entity.id)
-        .collect()
-}
-
-/// Suelo de la simulación, derivado de la escena para que ninguna entidad
-/// situada por debajo del origen "salte" hacia arriba al empezar a jugar.
-#[must_use]
-pub(crate) fn floor_y(scene: &Scene) -> f32 {
-    let lowest = scene
-        .entities
-        .iter()
-        .filter(|entity| {
-            entity
-                .components
-                .iter()
-                .any(|component| matches!(component, Component::Collider2D { .. }))
-        })
-        .map(|entity| entity.transform.translation[1])
-        .fold(f32::INFINITY, f32::min);
-    if lowest.is_finite() {
-        lowest - FLOOR_MARGIN
-    } else {
-        0.0
-    }
-}
-
-/// Integra velocidad y altura con un suelo simple. Puro y determinista.
-#[must_use]
-pub(crate) fn step_vertical(y: f32, velocity: f32, dt: f32, floor: f32) -> (f32, f32) {
-    let dt = dt.clamp(0.0, MAX_STEP);
-    let velocity = velocity + GRAVITY * dt;
-    let y = y + velocity * dt;
-    if y <= floor {
-        (floor, 0.0)
-    } else {
-        (y, velocity)
-    }
+/// Traduce el input de `egui` a los códigos estables de la bridge.
+pub(crate) fn input_from_ctx(ctx: &Context) -> PreviewInput {
+    ctx.input(|input| {
+        let pointer = input.pointer.latest_pos();
+        let (cursor_x, cursor_y) = pointer.map_or((0.0, 0.0), |point| (point.x, point.y));
+        let scroll = input.smooth_scroll_delta;
+        let mut translated = PreviewInput::default()
+            .with_cursor(cursor_x, cursor_y)
+            .with_scroll(scroll.x, scroll.y);
+        for (code, key) in [
+            (1, Key::Escape),
+            (2, Key::W),
+            (3, Key::A),
+            (4, Key::S),
+            (5, Key::D),
+            (6, Key::ArrowUp),
+            (7, Key::ArrowDown),
+            (8, Key::ArrowLeft),
+            (9, Key::ArrowRight),
+        ] {
+            translated = translated.with_key(code, input.key_down(key));
+        }
+        for (button, code) in [
+            (PointerButton::Primary, 1),
+            (PointerButton::Secondary, 2),
+            (PointerButton::Middle, 3),
+        ] {
+            translated = translated.with_mouse(code, input.pointer.button_down(button));
+        }
+        translated
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lunar_scenes::{SceneEntity, Shape2D};
+    use lunar_editor::preview::PREVIEW_MAX_STEP;
 
-    fn entity_with_collider(id: u64, y: f32, body: BodyType) -> SceneEntity {
-        let mut entity = SceneEntity::new(id);
-        entity.transform.translation = [0.0, y, 0.0];
-        entity.components.push(Component::Collider2D {
-            shape: Shape2D::Ball { radius: 0.5 },
-            body,
-        });
-        entity
+    #[test]
+    fn play_labels_are_stable() {
+        assert_eq!(PlayState::Stopped.label(), "Detenido");
+        assert_eq!(PlayState::Playing.label(), "En juego");
+        assert_eq!(PlayState::Paused.label(), "En pausa");
     }
 
     #[test]
-    fn only_dynamic_colliders_take_part() {
-        let mut scene = Scene::new();
-        scene.entities.extend([
-            SceneEntity::new(1),
-            entity_with_collider(2, 0.0, BodyType::Fixed),
-            entity_with_collider(3, 0.0, BodyType::Dynamic),
-        ]);
-        assert_eq!(dynamic_ids(&scene), [3]);
-    }
-
-    #[test]
-    fn floor_comes_from_the_lowest_collider() {
-        let mut scene = Scene::new();
-        scene.entities.extend([
-            entity_with_collider(1, 3.0, BodyType::Dynamic),
-            entity_with_collider(2, -11.9, BodyType::Fixed),
-        ]);
-        assert_eq!(floor_y(&scene), -12.9);
-        assert_eq!(floor_y(&Scene::new()), 0.0);
-    }
-
-    #[test]
-    fn gravity_pulls_down_and_accelerates() {
-        let floor = -100.0;
-        let (y, velocity) = step_vertical(2.0, 0.0, 0.1, floor);
-        assert!(y < 2.0);
-        assert!(velocity < 0.0);
-        let (y2, velocity2) = step_vertical(y, velocity, 0.1, floor);
-        assert!(y2 < y);
-        assert!(velocity2 < velocity);
-    }
-
-    #[test]
-    fn the_floor_stops_the_fall() {
-        let (y, velocity) = step_vertical(0.01, -5.0, MAX_STEP, 0.0);
-        assert_eq!(y, 0.0);
-        assert_eq!(velocity, 0.0);
-    }
-
-    #[test]
-    fn non_positive_steps_are_no_ops() {
-        assert_eq!(step_vertical(3.0, -1.0, 0.0, -100.0), (3.0, -1.0));
-        assert_eq!(step_vertical(3.0, -1.0, -1.0, -100.0), (3.0, -1.0));
+    fn input_from_a_context_is_finite() {
+        let ctx = Context::default();
+        assert!(
+            input_from_ctx(&ctx)
+                .frame(PREVIEW_MAX_STEP as u64)
+                .is_finite()
+        );
     }
 }

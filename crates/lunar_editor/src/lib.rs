@@ -11,6 +11,9 @@ use std::path::Path;
 
 use lunar_scenes::{AnimationClip, Component, Prefab, Scene, SceneEntity, SceneError, Transform};
 
+/// Contrato determinista de vista previa compatible con la bridge (ADR-065).
+pub mod preview;
+
 /// Tope de pasos recordados por pilas (ADR-057); evita crecimiento sin límite.
 pub const MAX_HISTORY: usize = 200;
 
