@@ -772,12 +772,25 @@ impl EditorApp {
 
     /// Retira las incidencias de replay al descartar o reemplazar la sesión.
     fn clear_preview_issues(&mut self) {
-        if self.preview_issues.is_empty() {
-            return;
-        }
         self.preview_issues.clear();
         self.validation_issues
             .retain(|issue| issue.category != crate::validation::IssueCategory::Preview);
+    }
+
+    /// Descarta la sesión de Play al cambiar de documento (E64).
+    fn discard_preview_for_scene_change(&mut self, path: &Path) {
+        self.play_state = PlayState::Stopped;
+        self.preview_session = None;
+        self.expected_preview_hash = None;
+        self.preview_input = PreviewInput::default();
+        self.preview.clear();
+        self.drag = CanvasDrag::None;
+        self.view3d_drag = Drag3D::None;
+        self.play_time = 0.0;
+        self.clear_preview_issues();
+        self.preview_path_text = crate::preview_io::import_path(path)
+            .to_string_lossy()
+            .into_owned();
     }
 
     /// Edita un enlace como un único paso de undo, apareado con un comando
@@ -1150,8 +1163,7 @@ impl EditorApp {
                 self.selection_anchor = None;
                 self.path = path.clone();
                 self.path_text = path.to_string_lossy().into_owned();
-                self.preview.clear();
-                self.drag = CanvasDrag::None;
+                self.discard_preview_for_scene_change(&path);
                 self.revision += 1;
                 self.load_scripts();
                 self.load_materials();
@@ -1300,8 +1312,7 @@ impl EditorApp {
                 self.selection_anchor = None;
                 self.path = path.clone();
                 self.path_text = path.to_string_lossy().into_owned();
-                self.preview.clear();
-                self.drag = CanvasDrag::None;
+                self.discard_preview_for_scene_change(&path);
                 self.revision += 1;
                 self.load_scripts();
                 self.load_materials();
@@ -1369,6 +1380,7 @@ impl EditorApp {
         self.drag = CanvasDrag::None;
         self.path = PathBuf::from("scene.json");
         self.path_text = self.path.to_string_lossy().into_owned();
+        self.discard_preview_for_scene_change(&self.path.clone());
         self.revision += 1;
         self.set_status("Escena nueva");
     }
@@ -2791,6 +2803,67 @@ mod tests {
         assert!(app.status.contains("Replay verificado"), "{}", app.status);
         assert_eq!(app.document.scene(), &scene_before);
         assert_eq!(app.document.can_undo(), undo_before);
+        std::fs::remove_dir_all(&root).expect("limpieza");
+    }
+
+    #[test]
+    fn changing_scene_discards_the_preview_session_and_its_issues() {
+        let ctx = Context::default();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar-e64-{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let first = root.join("primera.scene.json");
+        let second = root.join("segunda.scene.json");
+        let mut app = EditorApp::new(Some(first.clone()), &ctx);
+        app.console_save(Some(&first.to_string_lossy())).unwrap();
+        let mut other = EditorApp::new(Some(second.clone()), &ctx);
+        other.console_save(Some(&second.to_string_lossy())).unwrap();
+
+        app.play();
+        app.tick_play(16_666_667.0 / 1_000_000_000.0);
+        // Simula datos residuales de un replay ya detenido: la consola exige
+        // el Play parado antes de abrir otra escena.
+        app.play_state = PlayState::Stopped;
+        app.expected_preview_hash = Some(0x1234_5678);
+        app.set_preview_issues(vec![crate::validation::Issue::error(
+            crate::validation::IssueCategory::Preview,
+            None,
+            "fallo del replay anterior".to_owned(),
+        )]);
+        app.preview_path_text = "replay anterior.txt".to_owned();
+        assert!(app.preview_session().is_some());
+        assert!(
+            app.validation_issues
+                .iter()
+                .any(|issue| issue.message.contains("fallo del replay anterior"))
+        );
+
+        app.console_load(&second.to_string_lossy()).unwrap();
+
+        assert_eq!(app.play_state, PlayState::Stopped);
+        assert!(app.preview_session().is_none());
+        assert!(app.expected_preview_hash.is_none());
+        assert!(app.preview.is_empty());
+        assert!(app.preview_issues.is_empty());
+        assert!(
+            !app.validation_issues
+                .iter()
+                .any(|issue| issue.category == crate::validation::IssueCategory::Preview)
+        );
+        assert_eq!(
+            app.preview_path_text,
+            crate::preview_io::import_path(&second)
+                .to_string_lossy()
+                .into_owned()
+        );
+
+        app.new_document();
+        assert_eq!(app.path, PathBuf::from("scene.json"));
+        assert!(app.preview_session().is_none());
+        assert!(app.preview_issues.is_empty());
         std::fs::remove_dir_all(&root).expect("limpieza");
     }
 

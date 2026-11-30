@@ -90,6 +90,11 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [071](ADR-071-comandos-preview-y-validacion.md) | Comandos de consola `preview` y validación de replays (E62) | Aceptada |
 | [072](ADR-072-fase-6-cierre-ciclo-play.md) | Fase 6 del editor: cierre del ciclo del Play | Aceptada |
 | [073](ADR-073-exportacion-replay-consola.md) | Exportación del replay desde la consola (E63) | Aceptada |
+| [074](ADR-074-descarte-preview-cambio-escena.md) | Descarte del Play al cambiar de escena (E64) | Aceptada |
+| [074](ADR-074-descarte-preview-cambio-escena.md) | Descarte del Play al cambiar de escena (E64) | Aceptada |
+| [075](ADR-075-atajos-ciclo-replay.md) | Atajos del ciclo de replay (E65) | Aceptada |
+| [076](ADR-076-soltar-replay-editor.md) | Soltar un replay en el editor (E66) | Aceptada |
+| [077](ADR-077-persistencia-ruta-replay.md) | Persistencia de la ruta de replay y cierre de la Fase 6 (E67) | Aceptada |
 
 ## Consecuencias
 
