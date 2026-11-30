@@ -213,13 +213,17 @@ impl EditorApp {
             }
         };
         let path_text = path.to_string_lossy().into_owned();
-        let preview_path_text = crate::preview_io::import_path(&path)
-            .to_string_lossy()
-            .into_owned();
+        let settings = crate::settings::load();
+        let preview_path_text = if settings.preview_path.is_empty() {
+            crate::preview_io::import_path(&path)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            settings.preview_path.clone()
+        };
         let start_time = Instant::now();
         let mut status_log = Vec::new();
         crate::status::push(&mut status_log, status.clone(), 0.0);
-        let settings = crate::settings::load();
         let assets_root_text = settings.assets_root.clone();
         let mut assets = AssetLibrary::new(PathBuf::from(&assets_root_text));
         assets.reload(ctx);
@@ -788,9 +792,10 @@ impl EditorApp {
         self.view3d_drag = Drag3D::None;
         self.play_time = 0.0;
         self.clear_preview_issues();
-        self.preview_path_text = crate::preview_io::import_path(path)
+        let derived = crate::preview_io::import_path(path)
             .to_string_lossy()
             .into_owned();
+        self.remember_preview_path(derived);
     }
 
     /// Edita un enlace como un único paso de undo, apareado con un comando
@@ -982,6 +987,7 @@ impl EditorApp {
             show_timeline: self.show_timeline,
             show_environment: self.show_environment,
             show_ui_editor: self.show_ui_editor,
+            preview_path: self.preview_path_text.clone(),
         }
     }
 
@@ -1023,6 +1029,16 @@ impl EditorApp {
         let changed = current != self.persisted_windows;
         self.persisted_windows = current;
         changed
+    }
+
+    /// Recuerda la ruta de replay elegida y la persiste si cambió (E67).
+    pub(crate) fn remember_preview_path(&mut self, path: impl Into<String>) {
+        let path = path.into();
+        if self.preview_path_text == path {
+            return;
+        }
+        self.preview_path_text = path;
+        self.save_settings();
     }
 
     /// Persiste las preferencias de la GUI (ADR-031). Un fallo de escritura no
@@ -1937,7 +1953,7 @@ impl EditorApp {
     /// Carga un replay desde la ruta indicada y devuelve un resultado para la consola.
     pub(crate) fn load_preview_replay(&mut self, path: Option<&str>) -> Result<String, String> {
         if let Some(path) = path {
-            self.preview_path_text = path.to_owned();
+            self.remember_preview_path(path);
         }
         if self.play_state != PlayState::Stopped {
             return Err("Detén el Play antes de cargar un replay".to_owned());
@@ -2167,7 +2183,7 @@ impl EditorApp {
             );
             return;
         }
-        self.preview_path_text = path.to_string_lossy().into_owned();
+        self.remember_preview_path(path.to_string_lossy().into_owned());
         match self.load_preview_replay(None) {
             Ok(message) => self.set_status(message),
             Err(error) => self.set_status_level(crate::status::Level::Error, error),
@@ -3908,6 +3924,7 @@ mod tests {
         assert_eq!(settings.console_height, 200.0);
         assert!(settings.show_log && settings.show_timeline && settings.show_ui_editor);
         assert!(!settings.show_history && !settings.show_validation);
+        assert_eq!(settings.preview_path, app.preview_path_text);
     }
 
     #[test]

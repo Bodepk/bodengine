@@ -402,7 +402,7 @@ fn preview_status(app: &EditorApp) -> String {
 
 fn preview_validate(app: &mut EditorApp, path: Option<&str>) -> CommandOutcome {
     if let Some(path) = path {
-        app.preview_path_text = path.to_owned();
+        app.remember_preview_path(path);
     }
     match app.validate_preview_replay() {
         Ok(message) => CommandOutcome::info(message),

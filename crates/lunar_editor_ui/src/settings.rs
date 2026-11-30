@@ -49,6 +49,8 @@ pub(crate) struct EditorSettings {
     pub(crate) show_environment: bool,
     /// Ventana «Editor de UI» (E56, ADR-064).
     pub(crate) show_ui_editor: bool,
+    /// Última ruta de replay elegida (E67, ADR-077).
+    pub(crate) preview_path: String,
 }
 
 impl Default for EditorSettings {
@@ -76,6 +78,7 @@ impl Default for EditorSettings {
             show_timeline: false,
             show_environment: false,
             show_ui_editor: false,
+            preview_path: String::new(),
         }
     }
 }
@@ -101,6 +104,7 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         ViewMode::TwoD => "2d",
         ViewMode::ThreeD => "3d",
     };
+    let preview_path = settings.preview_path.replace(['\r', '\n'], "");
     format!(
         "assets_root={root}\ncenter_x={center_x}\ncenter_y={center_y}\nzoom={zoom}\n\
          show_grid={show_grid}\nshow_grid3d={show_grid3d}\nshow_colliders={show_colliders}\n\
@@ -112,7 +116,8 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
          camera_target_y={camera_target_y}\ncamera_target_z={camera_target_z}\n\
          show_log={show_log}\nshow_history={show_history}\n\
          show_validation={show_validation}\nshow_timeline={show_timeline}\n\
-         show_environment={show_environment}\nshow_ui_editor={show_ui_editor}\n",
+         show_environment={show_environment}\nshow_ui_editor={show_ui_editor}\n\
+          preview_path={preview_path}\n",
         center_x = settings.center[0],
         center_y = settings.center[1],
         zoom = settings.zoom,
@@ -271,6 +276,7 @@ pub(crate) fn decode(contents: &str) -> EditorSettings {
                 settings.show_environment = boolean(value, settings.show_environment)
             }
             "show_ui_editor" => settings.show_ui_editor = boolean(value, settings.show_ui_editor),
+            "preview_path" if !value.is_empty() => settings.preview_path = value.to_owned(),
             _ => {}
         }
     }
@@ -337,6 +343,7 @@ mod tests {
             transform_space: TransformSpace::Local,
             shading_mode: ShadingMode::Lit,
             asset_view: AssetView::Grid,
+            preview_path: "escena.preview-3.txt".to_owned(),
             ..EditorSettings::default()
         };
         assert_eq!(decode(&encode(&settings)), settings);
@@ -357,6 +364,24 @@ mod tests {
             TransformSpace::Global
         );
         assert!(encode(&EditorSettings::default()).contains("transform_space=global"));
+    }
+
+    #[test]
+    fn preview_path_is_persisted_and_ignores_invalid_values() {
+        assert_eq!(
+            decode("preview_path=demo.scene.preview-2.txt").preview_path,
+            "demo.scene.preview-2.txt"
+        );
+        assert_eq!(decode("preview_path=").preview_path, "");
+        assert_eq!(decode("preview_path=valor\n extra=1").preview_path, "valor");
+        let encoded = encode(&EditorSettings {
+            preview_path: "ruta\nmaliciosa.txt".to_owned(),
+            ..EditorSettings::default()
+        });
+        assert!(
+            encoded.contains("preview_path=rutamaliciosa.txt"),
+            "{encoded}"
+        );
     }
 
     #[test]

@@ -354,7 +354,7 @@ pub(crate) fn show(app: &mut EditorApp, ctx: &Context) {
                 app.save_as_open = true;
             }
             PickerMode::OpenPreview => {
-                app.preview_path_text = text;
+                app.remember_preview_path(text);
                 app.import_preview_replay();
             }
         }
