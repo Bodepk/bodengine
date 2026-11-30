@@ -1901,11 +1901,12 @@ impl EditorApp {
         };
     }
 
-    /// Exporta la grabación activa junto a la escena con nombre único (E63).
-    pub(crate) fn export_preview_replay(&mut self) -> Result<String, String> {
-        match crate::preview_io::export_replay_to(self) {
+    /// Exporta la grabación activa; sin ruta, junto a la escena (E63/E68).
+    pub(crate) fn export_preview_replay(&mut self, path: Option<&str>) -> Result<String, String> {
+        match crate::preview_io::export_replay_to(self, path) {
             Ok((path, count)) => {
                 let message = format!("Replay exportado: {} ({count} frames)", path.display());
+                self.remember_preview_path(path.to_string_lossy().into_owned());
                 self.set_status(message.clone());
                 Ok(message)
             }
@@ -2230,7 +2231,7 @@ impl EditorApp {
         // Estos atajos funcionan también durante el Play: exportar exige una
         // sesión grabando y validar no depende del estado del documento (E65).
         if actions.export_preview {
-            let _ = self.export_preview_replay();
+            let _ = self.export_preview_replay(None);
         }
         if actions.replay_preview {
             match self.load_preview_replay(None) {

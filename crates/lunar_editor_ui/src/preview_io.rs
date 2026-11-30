@@ -118,6 +118,34 @@ pub(crate) fn issues(
     issues
 }
 
+/// Devuelve `base` si está libre o una variante con sufijo `-N` antes de `.txt`.
+/// Nunca sobrescribe un fichero existente (E68).
+#[must_use]
+pub(crate) fn unique_path(base: PathBuf) -> PathBuf {
+    if !base.exists() {
+        return base;
+    }
+    let name = base
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("preview");
+    let (stem, extension) = name
+        .rsplit_once('.')
+        .map_or((name, ""), |(stem, extension)| (stem, extension));
+    for attempt in 1..u32::MAX {
+        let candidate_name = if extension.is_empty() {
+            format!("{stem}-{attempt}")
+        } else {
+            format!("{stem}-{attempt}.{extension}")
+        };
+        let candidate = base.with_file_name(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    base.with_file_name(format!("{stem}-{}.{extension}", std::process::id()))
+}
+
 /// Ruta nueva junto a la escena, con sufijo si el destino ya existe.
 #[must_use]
 pub(crate) fn export_path(scene: &Path) -> PathBuf {
@@ -130,18 +158,7 @@ pub(crate) fn export_path(scene: &Path) -> PathBuf {
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    for attempt in 0..u32::MAX {
-        let suffix = if attempt == 0 {
-            String::new()
-        } else {
-            format!("-{attempt}")
-        };
-        let candidate = parent.join(format!("{stem}.preview{suffix}.txt"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    parent.join(format!("{stem}.preview-{}.txt", std::process::id()))
+    unique_path(parent.join(format!("{stem}.preview.txt")))
 }
 
 /// Ruta existente más reciente junto a la escena, o la primera si no hay nada.
@@ -196,7 +213,11 @@ pub(crate) fn preview_path_from_dropped(paths: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Exporta la grabación activa y devuelve la ruta escrita y el número de frames.
-pub(crate) fn export_replay_to(app: &mut EditorApp) -> Result<(PathBuf, usize), String> {
+/// Una ruta explícita se normaliza a `.preview.txt` y nunca sobrescribe (E68).
+pub(crate) fn export_replay_to(
+    app: &mut EditorApp,
+    path: Option<&str>,
+) -> Result<(PathBuf, usize), String> {
     let Some(session) = app.preview_session() else {
         return Err("No hay una sesión de Play activa para exportar".to_owned());
     };
@@ -209,15 +230,32 @@ pub(crate) fn export_replay_to(app: &mut EditorApp) -> Result<(PathBuf, usize), 
     if let Some(session) = app.preview_session_mut() {
         session.end_recording();
     }
-    let path = export_path(&app.path);
-    atomic_write(&path, &text)
-        .map(|()| (path, count))
+    let destination = path.map_or_else(
+        || export_path(&app.path),
+        |text| {
+            let raw = PathBuf::from(text);
+            let name = raw
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("preview");
+            let base = if name.to_ascii_lowercase().ends_with(".txt")
+                && !crate::file_picker::is_preview_file(name)
+            {
+                &name[..name.len() - 4]
+            } else {
+                name
+            };
+            unique_path(raw.with_file_name(crate::file_picker::with_preview_extension(base)))
+        },
+    );
+    atomic_write(&destination, &text)
+        .map(|()| (destination, count))
         .map_err(|error| format!("No se pudo exportar el replay: {error}"))
 }
 
 /// Exporta la grabación activa sin tocar la escena ni el historial.
 pub(crate) fn export_replay(app: &mut EditorApp) {
-    match export_replay_to(app) {
+    match export_replay_to(app, None) {
         Ok((path, count)) => app.set_status(format!(
             "Replay exportado: {} ({count} frames)",
             path.display()
@@ -336,6 +374,44 @@ mod tests {
         assert!(!app.preview_session().expect("sesión").is_recording());
         assert_eq!(app.document.scene(), &scene_before);
         assert_eq!(app.document.can_undo(), undo_before);
+        std::fs::remove_dir_all(&root).expect("limpieza");
+    }
+
+    #[test]
+    fn explicit_export_path_is_normalized_and_remembered() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar_preview_explicit_{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let existing = root.join("archivo.preview.txt");
+        std::fs::write(&existing, "previo").expect("fichero previo");
+
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.path = root.join("demo.scene.json");
+        app.play();
+        app.tick_play(16_666_667.0 / 1_000_000_000.0);
+        let requested = root.join("archivo.txt");
+        let message = app
+            .export_preview_replay(Some(&requested.to_string_lossy()))
+            .expect("exportación explícita");
+        let written = root.join("archivo.preview-1.txt");
+
+        assert!(
+            message.contains(&written.to_string_lossy().into_owned()),
+            "{message}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&existing).expect("previo"),
+            "previo"
+        );
+        assert!(written.exists());
+        assert_eq!(
+            app.preview_path_text,
+            written.to_string_lossy().into_owned()
+        );
         std::fs::remove_dir_all(&root).expect("limpieza");
     }
 

@@ -39,7 +39,7 @@ impl CommandOutcome {
 pub(crate) enum PreviewAction {
     Status,
     Record,
-    Export,
+    Export { path: Option<String> },
     Replay { path: Option<String> },
     Validate { path: Option<String> },
     Stop,
@@ -161,7 +161,7 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
                     action: PreviewAction::Record,
                 }),
                 "export" => Ok(Command::Preview {
-                    action: PreviewAction::Export,
+                    action: PreviewAction::Export { path: None },
                 }),
                 "stop" => Ok(Command::Preview {
                     action: PreviewAction::Stop,
@@ -177,6 +177,11 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
                 )),
             },
             [subcommand, path] => match subcommand.to_ascii_lowercase().as_str() {
+                "export" => Ok(Command::Preview {
+                    action: PreviewAction::Export {
+                        path: Some(path.clone()),
+                    },
+                }),
                 "replay" => Ok(Command::Preview {
                     action: PreviewAction::Replay {
                         path: Some(path.clone()),
@@ -462,7 +467,7 @@ pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
                     CommandOutcome::info(app.status_text().to_owned())
                 }
             }
-            PreviewAction::Export => match app.export_preview_replay() {
+            PreviewAction::Export { path } => match app.export_preview_replay(path.as_deref()) {
                 Ok(message) => CommandOutcome::info(message),
                 Err(error) => CommandOutcome::error(error),
             },
@@ -545,7 +550,15 @@ mod tests {
         assert_eq!(
             parse("preview export").unwrap(),
             Command::Preview {
-                action: PreviewAction::Export
+                action: PreviewAction::Export { path: None }
+            }
+        );
+        assert_eq!(
+            parse("preview export \"copia.preview.txt\"").unwrap(),
+            Command::Preview {
+                action: PreviewAction::Export {
+                    path: Some("copia.preview.txt".to_owned())
+                }
             }
         );
         assert_eq!(

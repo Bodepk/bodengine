@@ -94,6 +94,12 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [075](ADR-075-atajos-ciclo-replay.md) | Atajos del ciclo de replay (E65) | Aceptada |
 | [076](ADR-076-soltar-replay-editor.md) | Soltar un replay en el editor (E66) | Aceptada |
 | [077](ADR-077-persistencia-ruta-replay.md) | Persistencia de la ruta de replay y cierre de la Fase 6 (E67) | Aceptada |
+| [078](ADR-078-fase-7-fiabilidad-replay.md) | Fase 7 del editor: fiabilidad y trazabilidad del replay | Aceptada |
+| [079](ADR-079-exportacion-replay-ruta-explicita.md) | Exportación del replay a una ruta explícita (E68) | Aceptada |
+| [080](ADR-080-cabecera-y-hash-obligatorios.md) | Cabecera y hash obligatorios en el replay (E69) | Aceptada |
+| [081](ADR-081-limite-frames-replay.md) | Límite de frames al cargar un replay (E70) | Aceptada |
+| [082](ADR-082-estado-verificacion-replay.md) | Estado de verificación del replay en sesión y HUD (E71) | Aceptada |
+| [083](ADR-083-cierre-fase-7.md) | Cierre de la Fase 7 del editor (E72) | Aceptada |
 
 ## Consecuencias
 
