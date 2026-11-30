@@ -44,6 +44,34 @@ pub(crate) fn parse_hash(text: &str) -> Option<u64> {
 pub(crate) fn parse(text: &str) -> (Vec<PreviewFrame>, Vec<String>) {
     let mut frames = Vec::new();
     let mut errors = Vec::new();
+    let mut header_seen = false;
+    let mut hashes = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line == HEADER {
+            header_seen = true;
+        } else if let Some(value) = line.strip_prefix("# hash ") {
+            let valid = value.len() == 16
+                && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && u64::from_str_radix(value, 16).is_ok();
+            hashes.push((index + 1, valid));
+        }
+    }
+    if !header_seen {
+        errors.push(format!("línea 1: falta la cabecera {HEADER}"));
+    }
+    if hashes.is_empty() {
+        errors.push("cabecera: falta el hash".to_owned());
+    } else {
+        for (line, valid) in &hashes {
+            if !valid {
+                errors.push(format!("línea {line}: hash inválido"));
+            }
+        }
+        if hashes.len() > 1 {
+            errors.push("cabecera: hash duplicado".to_owned());
+        }
+    }
     let mut previous_ns = 0_u64;
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -288,6 +316,40 @@ mod tests {
     }
 
     #[test]
+    fn parse_requires_the_header_and_a_single_valid_hash() {
+        let frame = frame(1, 1, 1.0);
+        let line = format!(
+            "{} {} {} {} {} {} {}",
+            frame.elapsed_ns(),
+            frame.keys(),
+            frame.mouse(),
+            frame.cursor_x(),
+            frame.cursor_y(),
+            frame.scroll_x(),
+            frame.scroll_y()
+        );
+
+        let (frames, errors) = parse(&format!("# hash 0000000000000000\n{line}\n"));
+        assert_eq!(frames.len(), 1);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("falta la cabecera"))
+        );
+
+        let (_, errors) = parse(&format!("{HEADER}\n{line}\n"));
+        assert!(errors.iter().any(|error| error.contains("falta el hash")));
+
+        let (_, errors) = parse(&format!("{HEADER}\n# hash xyz\n{line}\n"));
+        assert!(errors.iter().any(|error| error.contains("hash inválido")));
+
+        let (_, errors) = parse(&format!(
+            "{HEADER}\n# hash 0000000000000000\n# hash 1111111111111111\n{line}\n"
+        ));
+        assert!(errors.iter().any(|error| error.contains("hash duplicado")));
+    }
+
+    #[test]
     fn parse_ignores_comments_and_reports_bad_lines() {
         let good = frame(1, 1, 1.0);
         let good_line = format!(
@@ -301,7 +363,7 @@ mod tests {
             good.scroll_y()
         );
         let text = format!(
-            "{HEADER}\n# comment\n\n{good_line}\nmal 1 2 3\n7 512 0 0 0 0 0\n0 0 0 0 0 0 0\n5 0 32 0 0 0 0\n1 0 0 NaN 0 0 0\n"
+            "{HEADER}\n# hash 0000000000000000\n# comment\n\n{good_line}\nmal 1 2 3\n7 512 0 0 0 0 0\n0 0 0 0 0 0 0\n5 0 32 0 0 0 0\n1 0 0 NaN 0 0 0\n"
         );
         let (frames, errors) = parse(&text);
         assert_eq!(frames.len(), 1);
