@@ -2147,6 +2147,33 @@ impl EditorApp {
         }
     }
 
+    /// Carga un replay soltado desde el sistema de archivos (E66).
+    fn handle_dropped_preview_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        let Some(path) = crate::preview_io::preview_path_from_dropped(&dropped) else {
+            return;
+        };
+        if self.play_state != PlayState::Stopped {
+            self.set_status_level(
+                crate::status::Level::Error,
+                "Detén el Play antes de cargar un replay soltado",
+            );
+            return;
+        }
+        self.preview_path_text = path.to_string_lossy().into_owned();
+        match self.load_preview_replay(None) {
+            Ok(message) => self.set_status(message),
+            Err(error) => self.set_status_level(crate::status::Level::Error, error),
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -2321,6 +2348,7 @@ impl EditorApp {
         self.tick_reimport(&ctx, now_ms);
         self.tick_scripts(now_ms);
         self.handle_shortcuts(&ctx);
+        self.handle_dropped_preview_files(&ctx);
         self.sync_inspector();
 
         egui::Panel::top("toolbar")
@@ -2910,6 +2938,73 @@ mod tests {
         assert_eq!(app.path, PathBuf::from("scene.json"));
         assert!(app.preview_session().is_none());
         assert!(app.preview_issues.is_empty());
+        std::fs::remove_dir_all(&root).expect("limpieza");
+    }
+
+    #[test]
+    fn dropping_a_replay_loads_it_without_touching_the_scene() {
+        use std::sync::Arc;
+
+        #[derive(Debug)]
+        struct Dropped(PathBuf);
+        impl egui::DroppedFile for Dropped {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|error| error.to_string())
+            }
+        }
+
+        let ctx = Context::default();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar-e66-{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let frames: Vec<_> = (1..=2)
+            .map(|n| PreviewInput::default().frame(n * 16_666_667))
+            .collect();
+        let mut expected = PreviewSession::start(&Scene::new());
+        assert_eq!(expected.load_frames(&frames), Ok(frames.len()));
+        assert!(expected.start_replay());
+        for _ in 0..frames.len() {
+            expected
+                .step(PreviewInput::default().frame(u64::MAX))
+                .expect("paso de referencia");
+        }
+        let replay = root.join("demo.scene.preview.txt");
+        std::fs::write(
+            &replay,
+            crate::preview_io::encode(&frames, expected.state_hash()),
+        )
+        .expect("replay");
+
+        let mut app = EditorApp::new(Some(root.join("demo.scene.json")), &ctx);
+        let scene_before = app.document.scene().clone();
+        let input = egui::RawInput {
+            dropped_files: vec![
+                Arc::new(Dropped(root.join("sprite.png"))),
+                Arc::new(Dropped(replay.clone())),
+            ],
+            ..Default::default()
+        };
+        let mut output = ctx.run_pass(input, |ctx| app.handle_dropped_preview_files(ctx));
+        output.textures_delta.clear();
+
+        assert_eq!(app.play_state, PlayState::Playing);
+        assert!(app.preview_session().expect("sesión").is_replay_playing());
+        assert_eq!(app.preview_path_text, replay.to_string_lossy().into_owned());
+        assert_eq!(app.document.scene(), &scene_before);
+
+        let input = egui::RawInput {
+            dropped_files: vec![Arc::new(Dropped(replay.clone()))],
+            ..Default::default()
+        };
+        let mut output = ctx.run_pass(input, |ctx| app.handle_dropped_preview_files(ctx));
+        output.textures_delta.clear();
+        assert!(app.status.contains("Detén el Play"), "{}", app.status);
         std::fs::remove_dir_all(&root).expect("limpieza");
     }
 

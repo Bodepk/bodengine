@@ -182,6 +182,19 @@ pub(crate) fn import_path(scene: &Path) -> PathBuf {
     best.map_or(first, |(_, path)| path)
 }
 
+/// Selecciona el primer fichero soltado que sea un replay determinista (E66).
+#[must_use]
+pub(crate) fn preview_path_from_dropped(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths
+        .iter()
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(crate::file_picker::is_preview_file)
+        })
+        .cloned()
+}
+
 /// Exporta la grabación activa y devuelve la ruta escrita y el número de frames.
 pub(crate) fn export_replay_to(app: &mut EditorApp) -> Result<(PathBuf, usize), String> {
     let Some(session) = app.preview_session() else {
@@ -266,6 +279,21 @@ mod tests {
         assert!(errors.iter().any(|error| error.contains("ratón")));
         assert!(errors.iter().any(|error| error.contains("no finitos")));
         assert!(errors.iter().any(|error| error.contains("no monótono")));
+    }
+
+    #[test]
+    fn dropped_preview_path_ignores_other_files() {
+        let paths = [
+            PathBuf::from("assets/sprite.png"),
+            PathBuf::from("demo.scene.json"),
+            PathBuf::from("primero.scene.preview-2.txt"),
+            PathBuf::from("segundo.scene.preview.txt"),
+        ];
+        assert_eq!(
+            preview_path_from_dropped(&paths),
+            Some(PathBuf::from("primero.scene.preview-2.txt"))
+        );
+        assert_eq!(preview_path_from_dropped(&paths[..2]), None);
     }
 
     #[test]
