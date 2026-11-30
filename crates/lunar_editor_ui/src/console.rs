@@ -56,11 +56,21 @@ pub(crate) enum Command {
     Get { id: u64, key: String },
     Save { path: Option<String> },
     Load { path: String },
+    ValidationExport { path: Option<String> },
     Preview { action: PreviewAction },
 }
 
-const COMMANDS: [&str; 9] = [
-    "spawn", "select", "destroy", "set", "get", "save", "load", "preview", "help",
+const COMMANDS: [&str; 10] = [
+    "spawn",
+    "select",
+    "destroy",
+    "set",
+    "get",
+    "save",
+    "load",
+    "validation",
+    "preview",
+    "help",
 ];
 
 /// Divide una línea en tokens, respetando comillas simples y dobles.
@@ -156,6 +166,17 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
         "load" => match tail {
             [path] => Ok(Command::Load { path: path.clone() }),
             _ => Err("Uso: load <ruta>".to_owned()),
+        },
+        "validation" => match tail {
+            [subcommand] if subcommand.eq_ignore_ascii_case("export") => {
+                Ok(Command::ValidationExport { path: None })
+            }
+            [subcommand, path] if subcommand.eq_ignore_ascii_case("export") => {
+                Ok(Command::ValidationExport {
+                    path: Some(path.clone()),
+                })
+            }
+            _ => Err("Uso: validation export [ruta]".to_owned()),
         },
         "preview" => match tail {
             [subcommand] => match subcommand.to_ascii_lowercase().as_str() {
@@ -425,7 +446,7 @@ fn preview_validate(app: &mut EditorApp, path: Option<&str>) -> CommandOutcome {
 pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
     match command {
         Command::Help => CommandOutcome::info(
-            "comandos: spawn [nombre] | select <id> | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta> | preview <status|record|export|replay|validate|stop> [ruta]",
+            "comandos: spawn [nombre] | select <id> | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta> | validation export [ruta] | preview <status|record|export|replay|validate|stop> [ruta]",
         ),
         Command::Spawn { name } => {
             let id = crate::helpers::next_entity_id(app.document.scene());
@@ -466,6 +487,10 @@ pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
             Err(error) => CommandOutcome::error(error),
         },
         Command::Load { path } => match app.console_load(&path) {
+            Ok(message) => CommandOutcome::info(message),
+            Err(error) => CommandOutcome::error(error),
+        },
+        Command::ValidationExport { path } => match app.export_validation_report(path.as_deref()) {
             Ok(message) => CommandOutcome::info(message),
             Err(error) => CommandOutcome::error(error),
         },
@@ -548,6 +573,18 @@ mod tests {
                 path: "escena.json".to_owned()
             }
         );
+        assert_eq!(
+            parse("validation export").unwrap(),
+            Command::ValidationExport { path: None }
+        );
+        assert_eq!(
+            parse("VALIDATION export \"copia.txt\"").unwrap(),
+            Command::ValidationExport {
+                path: Some("copia.txt".to_owned())
+            }
+        );
+        assert!(parse("validation").is_err());
+        assert!(parse("validation export a b").is_err());
         assert_eq!(
             parse("preview status").unwrap(),
             Command::Preview {
@@ -696,6 +733,47 @@ mod tests {
         let again = execute(&mut app, parse(&format!("select {id}")).unwrap());
         assert_eq!(again.level, Level::Info);
         assert_eq!(app.document.scene(), &before);
+    }
+
+    #[test]
+    fn validation_export_writes_a_fresh_report_without_touching_the_scene() {
+        let ctx = egui::Context::default();
+        let unique = crate::guids::generate_guid(76);
+        let root = std::env::temp_dir().join(format!("lunar_console_e76_{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let mut app = EditorApp::new(None, &ctx);
+        app.path = root.join("demo.scene.json");
+        app.validation_issues = vec![crate::validation::Issue::error(
+            crate::validation::IssueCategory::Entity,
+            Some(1),
+            "Entidad #1: rota",
+        )];
+        let before = app.document.scene().clone();
+
+        let first = execute(&mut app, parse("validation export").unwrap());
+        assert_eq!(first.level, Level::Info, "{}", first.message);
+        let first_path = root.join("demo.scene.validation.txt");
+        assert!(first_path.exists());
+        assert!(
+            std::fs::read_to_string(&first_path)
+                .expect("informe")
+                .contains("Entidad #1: rota")
+        );
+
+        let second = execute(&mut app, parse("validation export").unwrap());
+        assert_eq!(second.level, Level::Info, "{}", second.message);
+        let second_path = root.join("demo.scene.validation-1.txt");
+        assert!(second_path.exists());
+        assert_eq!(app.document.scene(), &before);
+
+        let explicit = root.join("copia.txt");
+        let explicit_line = format!("validation export \"{}\"", explicit.to_string_lossy());
+        let third = execute(&mut app, parse(&explicit_line).unwrap());
+        assert_eq!(third.level, Level::Info, "{}", third.message);
+        assert!(root.join("copia.validation.txt").exists());
+        assert!(!explicit.exists());
+
+        std::fs::remove_dir_all(&root).expect("limpieza");
     }
 
     #[test]

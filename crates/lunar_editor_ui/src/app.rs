@@ -1923,6 +1923,24 @@ impl EditorApp {
         }
     }
 
+    /// Exporta el informe de validación con nombre único (E76).
+    pub(crate) fn export_validation_report(
+        &mut self,
+        path: Option<&str>,
+    ) -> Result<String, String> {
+        match crate::validation::export_report(self, path) {
+            Ok(destination) => {
+                let message = format!("Informe exportado: {}", destination.display());
+                self.set_status(message.clone());
+                Ok(message)
+            }
+            Err(error) => {
+                self.set_status_level(crate::status::Level::Error, error.clone());
+                Err(error)
+            }
+        }
+    }
+
     /// Valida el replay configurado y publica sus incidencias (E65).
     pub(crate) fn validate_preview_replay(&mut self) -> Result<String, String> {
         let path = PathBuf::from(&self.preview_path_text);

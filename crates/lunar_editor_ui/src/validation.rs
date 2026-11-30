@@ -339,7 +339,7 @@ pub(crate) fn report_text(scene: &Path, issues: &[Issue]) -> String {
     text
 }
 
-/// Destino nuevo junto a la escena, con sufijo si el nombre ya existe.
+/// Destino nuevo junto a la escena, con sufijo si el nombre ya existe (E76).
 #[must_use]
 pub(crate) fn report_path(scene: &Path) -> PathBuf {
     let stem = scene
@@ -351,27 +351,38 @@ pub(crate) fn report_path(scene: &Path) -> PathBuf {
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    for attempt in 0..u32::MAX {
-        let suffix = if attempt == 0 {
-            String::new()
-        } else {
-            format!("-{attempt}")
-        };
-        let candidate = parent.join(format!("{stem}.validation{suffix}.txt"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    parent.join(format!("{stem}.validation-{}.txt", std::process::id()))
+    crate::preview_io::unique_path(parent.join(format!("{stem}.validation.txt")))
+}
+
+/// Destino del informe: derivado de la escena o normalizado desde una ruta (E76).
+#[must_use]
+pub(crate) fn report_destination(scene: &Path, path: Option<&str>) -> PathBuf {
+    let Some(text) = path else {
+        return report_path(scene);
+    };
+    let raw = PathBuf::from(text);
+    let name = raw
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("validacion");
+    let lower = name.to_ascii_lowercase();
+    let base = if lower.contains(".validation") {
+        name
+    } else if lower.ends_with(".txt") {
+        &name[..name.len() - 4]
+    } else {
+        name
+    };
+    crate::preview_io::unique_path(raw.with_file_name(format!("{base}.validation.txt")))
 }
 
 /// Exporta el informe completo a texto plano, sin tocar la escena ni sidecars.
-pub(crate) fn export_report(app: &mut EditorApp) {
-    let path = report_path(&app.path);
-    match std::fs::write(&path, report_text(&app.path, &app.validation_issues)) {
-        Ok(()) => app.set_status(format!("Informe exportado: {}", path.display())),
-        Err(error) => app.set_status(format!("No se pudo exportar el informe: {error}")),
-    }
+pub(crate) fn export_report(app: &EditorApp, path: Option<&str>) -> Result<PathBuf, String> {
+    let destination = report_destination(&app.path, path);
+    let text = report_text(&app.path, &app.validation_issues);
+    crate::scripts::atomic_write(&destination, &text)
+        .map(|()| destination)
+        .map_err(|error| format!("No se pudo exportar el informe: {error}"))
 }
 
 /// Dibuja el informe, sus filtros y la exportación (E46/E55).
@@ -382,7 +393,7 @@ pub(crate) fn validation_ui(app: &mut EditorApp, ui: &mut Ui) {
             app.run_validation();
         }
         if ui.button("Exportar informe").clicked() {
-            export_report(app);
+            let _ = app.export_validation_report(None);
         }
     });
 
@@ -848,7 +859,8 @@ mod tests {
             "Entidad #1: rota",
         )];
 
-        export_report(&mut app);
+        let written = export_report(&app, None).expect("export");
+        assert_eq!(written, root.join("demo.scene.validation-1.txt"));
 
         assert_eq!(std::fs::read_to_string(&first).expect("previo"), "previo");
         let exported =
@@ -858,6 +870,13 @@ mod tests {
             report_path(&root.join("demo.scene.json")),
             root.join("demo.scene.validation-2.txt")
         );
+
+        let explicit = root.join("copia.txt");
+        let destination = export_report(&app, Some(&explicit.to_string_lossy())).expect("export");
+        assert_eq!(destination, root.join("copia.validation.txt"));
+        assert!(destination.exists());
+        assert!(!root.join("copia.txt").exists());
+
         std::fs::remove_dir_all(&root).expect("limpieza");
     }
 }
