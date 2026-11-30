@@ -113,6 +113,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [094](ADR-094-particion-app-rs-assets-guid.md) | Partición de `app.rs`: assets y GUID (E82) | Aceptada |
 | [095](ADR-095-particion-app-rs-play-replay.md) | Partición de `app.rs`: play y replay (E83) | Aceptada |
 | [096](ADR-096-presentacion-gpu-mallas.md) | Presentación GPU de mallas 3D en el bucle C++ (E84) | Aceptada |
+| [097](ADR-097-preparacion-verificacion-gpu.md) | Preparación headless de la verificación GPU (E85) | Aceptada |
 
 ## Consecuencias
 
