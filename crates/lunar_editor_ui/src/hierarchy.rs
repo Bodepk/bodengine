@@ -1,5 +1,8 @@
+use std::collections::{HashMap, HashSet};
+
 use egui::{Button, Color32, DragAndDrop, Sense, Ui, Vec2};
 use lunar_editor::EditorCommand;
+use lunar_scenes::Scene;
 
 use crate::app::EditorApp;
 use crate::assets::ENTITY_PAYLOAD_PREFIX;
@@ -123,8 +126,46 @@ pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
     });
 }
 
+/// Ids visibles al filtrar: coincidencias y todos sus ancestros (E73).
+/// `None` significa «sin filtro», que conserva el árbol completo.
+#[must_use]
+fn visible_hierarchy_ids(scene: &Scene, query: &str) -> Option<HashSet<u64>> {
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let parents: HashMap<u64, Option<u64>> = scene
+        .entities
+        .iter()
+        .map(|entity| (entity.id, entity.parent))
+        .collect();
+    let mut visible = HashSet::new();
+    for entity in &scene.entities {
+        let name = entity.name.as_deref().unwrap_or("");
+        let matches = name.to_ascii_lowercase().contains(&needle)
+            || entity.id.to_string().contains(needle.as_str());
+        if !matches {
+            continue;
+        }
+        let mut current = Some(entity.id);
+        while let Some(id) = current {
+            // El guardia también evita bucles en escenas con padres corruptos.
+            if !visible.insert(id) {
+                break;
+            }
+            current = parents.get(&id).copied().flatten();
+        }
+    }
+    Some(visible)
+}
+
 pub(crate) fn hierarchy_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.heading("Jerarquía");
+    ui.add(
+        egui::TextEdit::singleline(&mut app.hierarchy_query)
+            .hint_text("Buscar…")
+            .desired_width(160.0),
+    );
     let has_selection = !app.document.selection().is_empty();
     ui.horizontal(|ui| {
         ui.menu_button("+ Crear", |ui| {
@@ -242,9 +283,10 @@ pub(crate) fn hierarchy_ui(app: &mut EditorApp, ui: &mut Ui) {
         });
     ui.separator();
 
+    let visible = visible_hierarchy_ids(app.document.scene(), &app.hierarchy_query);
     egui::ScrollArea::vertical().show(ui, |ui| {
         for id in root_ids(app.document.scene()) {
-            entity_row(app, ui, id, 0);
+            entity_row(app, ui, id, 0, visible.as_ref());
         }
         let (root_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
@@ -252,7 +294,16 @@ pub(crate) fn hierarchy_ui(app: &mut EditorApp, ui: &mut Ui) {
     });
 }
 
-fn entity_row(app: &mut EditorApp, ui: &mut Ui, id: u64, depth: usize) {
+fn entity_row(
+    app: &mut EditorApp,
+    ui: &mut Ui,
+    id: u64,
+    depth: usize,
+    visible: Option<&HashSet<u64>>,
+) {
+    if visible.is_some_and(|ids| !ids.contains(&id)) {
+        return;
+    }
     let Some(entity) = app
         .document
         .scene()
@@ -281,7 +332,7 @@ fn entity_row(app: &mut EditorApp, ui: &mut Ui, id: u64, depth: usize) {
     handle_entity_drop(app, ui, response.rect, id);
 
     for child in child_ids(app.document.scene(), id) {
-        entity_row(app, ui, child, depth + 1);
+        entity_row(app, ui, child, depth + 1, visible);
     }
 }
 
@@ -383,5 +434,78 @@ mod tests {
             .collect();
         assert!(texts.iter().any(|text| text == "Editar"), "{texts:?}");
         assert!(texts.iter().any(|text| text == "Prefabs"), "{texts:?}");
+    }
+
+    fn hierarchy_app() -> EditorApp {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        for (id, name) in [(1, "Raíz"), (2, "Héroe"), (3, "Enemigo")] {
+            app.document
+                .apply(EditorCommand::CreateEntity {
+                    id,
+                    name: Some(name.to_owned()),
+                })
+                .expect("crear entidad");
+        }
+        for child in [2, 3] {
+            app.document
+                .apply(EditorCommand::SetParent {
+                    id: child,
+                    parent: Some(1),
+                })
+                .expect("fijar padre");
+        }
+        app
+    }
+
+    #[test]
+    fn hierarchy_filter_keeps_ancestors_of_matches() {
+        let app = hierarchy_app();
+        assert!(visible_hierarchy_ids(app.document.scene(), "").is_none());
+
+        let by_name = visible_hierarchy_ids(app.document.scene(), "ROE").expect("filtro");
+        assert!(by_name.contains(&1));
+        assert!(by_name.contains(&2));
+        assert!(!by_name.contains(&3));
+
+        let by_id = visible_hierarchy_ids(app.document.scene(), "3").expect("filtro");
+        assert!(by_id.contains(&1));
+        assert!(by_id.contains(&3));
+        assert!(!by_id.contains(&2));
+    }
+
+    #[test]
+    fn hierarchy_search_hides_non_matching_rows_without_mutating_the_document() {
+        let ctx = egui::Context::default();
+        let mut app = hierarchy_app();
+        app.hierarchy_query = "héroe".to_owned();
+        let before = app.document.scene().clone();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0))),
+            ..Default::default()
+        };
+        let mut first = ctx.run_pass(input.clone(), |ctx| {
+            egui::Window::new("Jerarquía").show(ctx, |ui| hierarchy_ui(&mut app, ui));
+        });
+        first.textures_delta.clear();
+        let mut output = ctx.run_pass(input, |ctx| {
+            egui::Window::new("Jerarquía").show(ctx, |ui| hierarchy_ui(&mut app, ui));
+        });
+        output.textures_delta.clear();
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|text| text.contains("Raíz")), "{texts:?}");
+        assert!(texts.iter().any(|text| text.contains("Héroe")), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.contains("Enemigo")),
+            "{texts:?}"
+        );
+        assert_eq!(app.document.scene(), &before);
     }
 }

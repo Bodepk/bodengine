@@ -87,6 +87,8 @@ pub(crate) struct EditorApp {
     pub(crate) status_log: Vec<LogEntry>,
     pub(crate) console_filter: ConsoleFilter,
     pub(crate) console_search: String,
+    /// Filtro de búsqueda de la jerarquía; no se persiste (E73, ADR-085).
+    pub(crate) hierarchy_query: String,
     /// Línea en curso, historial y navegación de la consola de comandos (E19).
     pub(crate) console_input: String,
     pub(crate) console_history: Vec<String>,
@@ -258,6 +260,7 @@ impl EditorApp {
             status_log,
             console_filter: ConsoleFilter::default(),
             console_search: String::new(),
+            hierarchy_query: String::new(),
             console_input: String::new(),
             console_history: Vec::new(),
             console_history_index: None,

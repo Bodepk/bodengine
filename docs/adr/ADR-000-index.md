@@ -100,6 +100,12 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [081](ADR-081-limite-frames-replay.md) | Límite de frames al cargar un replay (E70) | Aceptada |
 | [082](ADR-082-estado-verificacion-replay.md) | Estado de verificación del replay en sesión y HUD (E71) | Aceptada |
 | [083](ADR-083-cierre-fase-7.md) | Cierre de la Fase 7 del editor (E72) | Aceptada |
+| [084](ADR-084-fase-8-productividad-editor.md) | Fase 8 del editor: productividad y trazabilidad | Aceptada |
+| [085](ADR-085-filtro-busqueda-jerarquia.md) | Filtro de búsqueda en la jerarquía (E73) | Aceptada |
+| [086](ADR-086-seleccion-entidades-consola.md) | Selección de entidades desde la consola (E74) | Aceptada |
+| [087](ADR-087-contadores-categoria-validacion.md) | Contadores por categoría en la validación (E75) | Aceptada |
+| [088](ADR-088-consolidacion-exportacion-validacion.md) | Consolidación de la exportación del informe de validación (E76) | Aceptada |
+| [089](ADR-089-cierre-fase-8.md) | Cierre de la Fase 8 del editor (E77) | Aceptada |
 
 ## Consecuencias
 
