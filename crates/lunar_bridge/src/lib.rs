@@ -34,6 +34,9 @@ use lunar_render3d::{MeshDraw, MeshId, Renderer3D};
 use lunar_editor::{EditorCommand, EditorDocument};
 use lunar_scenes::{BodyType, Component, Scene, Shape2D as SceneShape2D, Transform};
 
+mod preview_adapter;
+pub use preview_adapter::{preview_frame_from_replay, replay_frame_from_preview};
+
 /// Motor opaco expuesto a C++.
 pub struct Engine {
     inner: CoreEngine,
@@ -2314,6 +2317,9 @@ mod ffi {
         fn release_sprite(self: &mut Engine, sprite: u64) -> bool;
     }
 }
+
+/// POD del frame de replay, reexportado para helpers Rust sin tocar la ABI.
+pub use ffi::ReplayFrameCpp;
 
 #[cfg(test)]
 mod tests {

@@ -146,6 +146,28 @@ impl PreviewFrame {
         }
     }
 
+    /// Reconstruye un frame a partir de sus siete campos, sin normalizar bits.
+    #[must_use]
+    pub const fn from_parts(
+        elapsed_ns: u64,
+        keys: u32,
+        mouse: u32,
+        cursor_x: f32,
+        cursor_y: f32,
+        scroll_x: f32,
+        scroll_y: f32,
+    ) -> Self {
+        Self {
+            elapsed_ns,
+            keys,
+            mouse,
+            cursor_x,
+            cursor_y,
+            scroll_x,
+            scroll_y,
+        }
+    }
+
     /// Comprueba que cursor y scroll sean finitos, como `load_replay_frames`.
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -183,6 +205,30 @@ impl PreviewFrame {
     #[must_use]
     pub const fn mouse(&self) -> u32 {
         self.mouse
+    }
+
+    /// Coordenada X del cursor.
+    #[must_use]
+    pub const fn cursor_x(&self) -> f32 {
+        self.cursor_x
+    }
+
+    /// Coordenada Y del cursor.
+    #[must_use]
+    pub const fn cursor_y(&self) -> f32 {
+        self.cursor_y
+    }
+
+    /// Desplazamiento horizontal del scroll.
+    #[must_use]
+    pub const fn scroll_x(&self) -> f32 {
+        self.scroll_x
+    }
+
+    /// Desplazamiento vertical del scroll.
+    #[must_use]
+    pub const fn scroll_y(&self) -> f32 {
+        self.scroll_y
     }
 }
 

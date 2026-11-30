@@ -32,6 +32,6 @@ La opción acordada es un **contrato sin enlace**: la lógica determinista vive 
 
 - E57 cierra la Fase 4: `H22` pasa a completada cuando toda la verificación esté en verde.
 - La vista previa ya no es una simulación aislada del editor: expone un contrato que la bridge puede reutilizar sin cambiar su ABI ni arrastrar `egui` al motor.
-- El enlace real entre `editor_ui` y la bridge queda como decisión futura; E57 no lo activa ni lo promete.
+- El enlace real entre `editor_ui` y la bridge queda como decisión futura; E57 no lo activa ni lo promete. La continuación observacional se define en [ADR-066](ADR-066-fase-5-conexion-observacional.md).
 - La entrada y los frames quedan disponibles para diagnóstico y replay dentro del editor, pero la física del preview sigue siendo la integración vertical acotada de siempre: no aparece Rapier, audio ni render en la GUI.
 - La huella de estado es comparable entre ejecuciones equivalentes del contrato, no entre motores distintos; cualquier comparación con la bridge debe hacerse por forma de contrato, no por valor absoluto.
