@@ -300,6 +300,19 @@ pub(crate) fn filter_issues<'a>(issues: &'a [Issue], filter: &ValidationFilter) 
         .collect()
 }
 
+/// Incidencias por categoría sobre el conjunto recibido (E75, ADR-087).
+#[must_use]
+pub(crate) fn category_counts(issues: &[&Issue]) -> [(IssueCategory, usize); 8] {
+    std::array::from_fn(|index| {
+        let category = IssueCategory::ALL[index];
+        let count = issues
+            .iter()
+            .filter(|issue| issue.category == category)
+            .count();
+        (category, count)
+    })
+}
+
 /// Texto estable del informe completo; no incluye marcas de tiempo.
 #[must_use]
 pub(crate) fn report_text(scene: &Path, issues: &[Issue]) -> String {
@@ -405,6 +418,14 @@ pub(crate) fn validation_ui(app: &mut EditorApp, ui: &mut Ui) {
         app.validation_issues.len(),
         visible.len()
     ));
+    let counted: Vec<String> = category_counts(&visible)
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(category, count)| format!("{} {count}", category.label()))
+        .collect();
+    if !counted.is_empty() {
+        ui.label(format!("Categorías: {}", counted.join(" · ")));
+    }
     ui.separator();
     egui::ScrollArea::vertical().show(ui, |ui| {
         if app.validation_issues.is_empty() {
@@ -690,6 +711,75 @@ mod tests {
             ..ValidationFilter::default()
         };
         assert!(filter_issues(&issues, &nothing).is_empty());
+    }
+
+    #[test]
+    fn category_counts_follow_the_active_filter() {
+        let issues = vec![
+            Issue::error(IssueCategory::Entity, Some(1), "uno"),
+            Issue::error(IssueCategory::Entity, Some(2), "dos"),
+            Issue::warn(IssueCategory::Asset, Some(3), "tres"),
+        ];
+        let all: Vec<_> = issues.iter().collect();
+        let counts = category_counts(&all);
+        assert_eq!(counts[0].1, 0);
+        assert_eq!(counts[1].1, 2);
+        assert_eq!(counts[3].1, 1);
+        assert_eq!(counts.iter().map(|(_, count)| *count).sum::<usize>(), 3);
+
+        let assets_only = ValidationFilter {
+            category: Some(IssueCategory::Asset),
+            ..ValidationFilter::default()
+        };
+        let visible = filter_issues(&issues, &assets_only);
+        let counts = category_counts(&visible);
+        assert_eq!(counts[1].1, 0);
+        assert_eq!(counts[3].1, 1);
+    }
+
+    #[test]
+    fn validation_ui_shows_counts_for_the_visible_categories() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.validation_issues = vec![
+            Issue::error(IssueCategory::Entity, Some(1), "Entidad rota"),
+            Issue::warn(IssueCategory::Preview, None, "Replay divergente"),
+        ];
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let mut first = ctx.run_pass(input.clone(), |ctx| {
+            egui::Window::new("Validación").show(ctx, |ui| validation_ui(&mut app, ui));
+        });
+        first.textures_delta.clear();
+        let mut output = ctx.run_pass(input, |ctx| {
+            egui::Window::new("Validación").show(ctx, |ui| validation_ui(&mut app, ui));
+        });
+        output.textures_delta.clear();
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text.contains("Categorías:")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Entidad 1")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Preview 1")),
+            "{texts:?}"
+        );
     }
 
     #[test]
