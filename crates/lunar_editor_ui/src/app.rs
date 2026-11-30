@@ -1873,6 +1873,21 @@ impl EditorApp {
         };
     }
 
+    /// Exporta la grabación activa junto a la escena con nombre único (E63).
+    pub(crate) fn export_preview_replay(&mut self) -> Result<String, String> {
+        match crate::preview_io::export_replay_to(self) {
+            Ok((path, count)) => {
+                let message = format!("Replay exportado: {} ({count} frames)", path.display());
+                self.set_status(message.clone());
+                Ok(message)
+            }
+            Err(error) => {
+                self.set_status_level(crate::status::Level::Error, error.clone());
+                Err(error)
+            }
+        }
+    }
+
     /// Importa un replay escrito por E60 y lo reproduce desde la escena actual.
     pub(crate) fn import_preview_replay(&mut self) {
         match self.load_preview_replay(None) {

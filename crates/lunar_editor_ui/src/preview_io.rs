@@ -182,22 +182,14 @@ pub(crate) fn import_path(scene: &Path) -> PathBuf {
     best.map_or(first, |(_, path)| path)
 }
 
-/// Exporta la grabación activa sin tocar la escena ni el historial.
-pub(crate) fn export_replay(app: &mut EditorApp) {
+/// Exporta la grabación activa y devuelve la ruta escrita y el número de frames.
+pub(crate) fn export_replay_to(app: &mut EditorApp) -> Result<(PathBuf, usize), String> {
     let Some(session) = app.preview_session() else {
-        app.set_status_level(
-            crate::status::Level::Error,
-            "No hay una sesión de Play activa para exportar",
-        );
-        return;
+        return Err("No hay una sesión de Play activa para exportar".to_owned());
     };
     let count = session.recorded_frames().len();
     if count == 0 {
-        app.set_status_level(
-            crate::status::Level::Error,
-            "La sesión no tiene frames grabados",
-        );
-        return;
+        return Err("La sesión no tiene frames grabados".to_owned());
     }
     let text = encode(session.recorded_frames(), session.state_hash());
     // Congela la grabación: la sesión queda reproducible pero sigue en memoria.
@@ -205,15 +197,19 @@ pub(crate) fn export_replay(app: &mut EditorApp) {
         session.end_recording();
     }
     let path = export_path(&app.path);
-    match atomic_write(&path, &text) {
-        Ok(()) => app.set_status(format!(
+    atomic_write(&path, &text)
+        .map(|()| (path, count))
+        .map_err(|error| format!("No se pudo exportar el replay: {error}"))
+}
+
+/// Exporta la grabación activa sin tocar la escena ni el historial.
+pub(crate) fn export_replay(app: &mut EditorApp) {
+    match export_replay_to(app) {
+        Ok((path, count)) => app.set_status(format!(
             "Replay exportado: {} ({count} frames)",
             path.display()
         )),
-        Err(error) => app.set_status_level(
-            crate::status::Level::Error,
-            format!("No se pudo exportar el replay: {error}"),
-        ),
+        Err(error) => app.set_status_level(crate::status::Level::Error, error),
     }
 }
 

@@ -41,6 +41,7 @@ impl CommandOutcome {
 pub(crate) enum PreviewAction {
     Status,
     Record,
+    Export,
     Replay { path: Option<String> },
     Validate { path: Option<String> },
     Stop,
@@ -161,6 +162,9 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
                 "record" => Ok(Command::Preview {
                     action: PreviewAction::Record,
                 }),
+                "export" => Ok(Command::Preview {
+                    action: PreviewAction::Export,
+                }),
                 "stop" => Ok(Command::Preview {
                     action: PreviewAction::Stop,
                 }),
@@ -171,7 +175,7 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
                     action: PreviewAction::Validate { path: None },
                 }),
                 other => Err(format!(
-                    "Subcomando preview desconocido: {other} (usa status, record, replay, validate o stop)"
+                    "Subcomando preview desconocido: {other} (usa status, record, export, replay, validate o stop)"
                 )),
             },
             [subcommand, path] => match subcommand.to_ascii_lowercase().as_str() {
@@ -189,7 +193,7 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
                     "«{other}» no acepta ruta; usa preview <status|record|stop>"
                 )),
             },
-            _ => Err("Uso: preview <status|record|replay|validate|stop> [ruta]".to_owned()),
+            _ => Err("Uso: preview <status|record|export|replay|validate|stop> [ruta]".to_owned()),
         },
         other => Err(format!("Comando desconocido: {other}")),
     }
@@ -438,7 +442,7 @@ fn preview_validate(app: &mut EditorApp, path: Option<&str>) -> CommandOutcome {
 pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
     match command {
         Command::Help => CommandOutcome::info(
-            "comandos: spawn [nombre] | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta> | preview <status|record|replay|validate|stop> [ruta]",
+            "comandos: spawn [nombre] | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta> | preview <status|record|export|replay|validate|stop> [ruta]",
         ),
         Command::Spawn { name } => {
             let id = crate::helpers::next_entity_id(app.document.scene());
@@ -485,6 +489,10 @@ pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
                     CommandOutcome::info(app.status_text().to_owned())
                 }
             }
+            PreviewAction::Export => match app.export_preview_replay() {
+                Ok(message) => CommandOutcome::info(message),
+                Err(error) => CommandOutcome::error(error),
+            },
             PreviewAction::Replay { path } => match app.load_preview_replay(path.as_deref()) {
                 Ok(message) => CommandOutcome::info(message),
                 Err(error) => CommandOutcome::error(error),
@@ -559,6 +567,12 @@ mod tests {
             parse("PREVIEW record").unwrap(),
             Command::Preview {
                 action: PreviewAction::Record
+            }
+        );
+        assert_eq!(
+            parse("preview export").unwrap(),
+            Command::Preview {
+                action: PreviewAction::Export
             }
         );
         assert_eq!(
@@ -690,6 +704,15 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = EditorApp::new(None, &ctx);
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar_console_preview_{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let scene_path = root.join("demo.scene.json");
+        app.path = scene_path.clone();
+        app.path_text = scene_path.to_string_lossy().into_owned();
 
         let idle = execute(&mut app, parse("preview status").unwrap());
         assert_eq!(idle.level, Level::Info);
@@ -708,17 +731,23 @@ mod tests {
             Level::Error
         );
 
+        app.tick_play(16_666_667.0 / 1_000_000_000.0);
+        app.tick_play(16_666_667.0 / 1_000_000_000.0);
+        let exported = execute(&mut app, parse("preview export").unwrap());
+        assert_eq!(exported.level, Level::Info, "{}", exported.message);
+        assert!(exported.message.contains("Replay exportado"));
+        assert!(scene_path.with_extension("preview.txt").exists());
+        assert!(
+            !app.preview_session()
+                .expect("sesión exportada")
+                .is_recording()
+        );
+
         let stopped = execute(&mut app, parse("preview stop").unwrap());
         assert_eq!(stopped.level, Level::Info);
         assert_eq!(app.play_state, PlayState::Stopped);
         assert!(app.preview_session().is_none());
 
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("reloj")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("lunar_console_preview_{unique}"));
-        std::fs::create_dir_all(&root).expect("directorio");
         let frames: Vec<_> = (1..=2)
             .map(|n| PreviewInput::default().frame(n * 16_666_667))
             .collect();

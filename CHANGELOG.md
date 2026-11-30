@@ -55,6 +55,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - E60 del editor y ADR-069: exportación determinista de la grabación a `<escena>.preview.txt`, con nombre único, cabecera y hash, botón en la barra de Play y sin mutar escena ni historial.
 - E61 del editor y ADR-070: importación de replays `.preview.txt` con el explorador integrado y reproducción determinista desde la instantánea de la escena, con verificación del hash de cabecera.
 - E62 del editor y ADR-071: comandos de consola `preview status|record|replay|validate|stop` y categoría `Preview` en la validación; cierre de la Fase 5 del editor.
+- E63 del editor y ADR-073: `preview export` y `EditorApp::export_preview_replay()` reutilizan la exportación del botón con nombre único y sin mutar el documento.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.
