@@ -186,6 +186,8 @@ pub(crate) struct EditorApp {
     pub(crate) play_time: f32,
     preview_session: Option<PreviewSession>,
     preview_input: PreviewInput,
+    pub(crate) preview_path_text: String,
+    expected_preview_hash: Option<u64>,
     pub(crate) pending_action: Option<PendingAction>,
     pub(crate) save_as_open: bool,
     pub(crate) save_as_buffer: String,
@@ -209,6 +211,9 @@ impl EditorApp {
             }
         };
         let path_text = path.to_string_lossy().into_owned();
+        let preview_path_text = crate::preview_io::import_path(&path)
+            .to_string_lossy()
+            .into_owned();
         let start_time = Instant::now();
         let mut status_log = Vec::new();
         crate::status::push(&mut status_log, status.clone(), 0.0);
@@ -327,6 +332,8 @@ impl EditorApp {
             play_time: 0.0,
             preview_session: None,
             preview_input: PreviewInput::default(),
+            preview_path_text,
+            expected_preview_hash: None,
             pending_action: None,
             save_as_open: false,
             save_as_buffer: path_text.clone(),
@@ -1158,6 +1165,7 @@ impl EditorApp {
         let text = match mode {
             PickerMode::Open => self.path_text.clone(),
             PickerMode::Save => self.save_as_buffer.clone(),
+            PickerMode::OpenPreview => self.preview_path_text.clone(),
         };
         let path = absolute_dir(&PathBuf::from(&text));
         let directory = parent_dir(&path);
@@ -1839,6 +1847,76 @@ impl EditorApp {
         };
     }
 
+    /// Importa un replay escrito por E60 y lo reproduce desde la escena actual.
+    pub(crate) fn import_preview_replay(&mut self) {
+        if self.play_state != PlayState::Stopped {
+            self.set_status_level(
+                crate::status::Level::Error,
+                "Detén el Play antes de cargar un replay",
+            );
+            return;
+        }
+        let path = PathBuf::from(&self.preview_path_text);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.set_status_level(
+                    crate::status::Level::Error,
+                    format!("No se pudo leer {}: {error}", path.display()),
+                );
+                return;
+            }
+        };
+        let (frames, errors) = crate::preview_io::parse(&text);
+        if !errors.is_empty() {
+            let detail = errors
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            self.set_status_level(
+                crate::status::Level::Error,
+                format!("Replay inválido ({}): {detail}", errors.len()),
+            );
+            return;
+        }
+        if frames.is_empty() {
+            self.set_status_level(
+                crate::status::Level::Error,
+                "El fichero de replay no tiene frames",
+            );
+            return;
+        }
+        let mut session = PreviewSession::start(self.document.scene());
+        if let Err(error) = session.load_frames(&frames) {
+            self.set_status_level(
+                crate::status::Level::Error,
+                format!("No se pudo cargar el replay: {error}"),
+            );
+            return;
+        }
+        if !session.start_replay() {
+            self.set_status_level(
+                crate::status::Level::Error,
+                "No se pudo iniciar la reproducción del replay",
+            );
+            return;
+        }
+        self.preview_session = Some(session);
+        self.expected_preview_hash = crate::preview_io::parse_hash(&text);
+        self.preview_input = PreviewInput::default();
+        self.preview.clear();
+        self.drag = CanvasDrag::None;
+        self.play_time = 0.0;
+        self.play_state = PlayState::Playing;
+        self.set_status(format!(
+            "Replay cargado: {} frame(s) desde {}",
+            frames.len(),
+            path.display()
+        ));
+    }
+
     /// Captura la escena y comienza la simulación determinista.
     pub(crate) fn play(&mut self) {
         if self.play_state != PlayState::Stopped {
@@ -1848,6 +1926,7 @@ impl EditorApp {
         session.begin_recording();
         let bodies = session.body_count();
         self.preview_session = Some(session);
+        self.expected_preview_hash = None;
         self.preview_input = PreviewInput::default();
         self.preview.clear();
         self.drag = CanvasDrag::None;
@@ -1893,6 +1972,7 @@ impl EditorApp {
         }
         self.play_state = PlayState::Stopped;
         self.play_time = 0.0;
+        self.expected_preview_hash = None;
         self.preview_input = PreviewInput::default();
         self.preview.clear();
         self.drag = CanvasDrag::None;
@@ -1922,6 +2002,10 @@ impl EditorApp {
         if self.play_state != PlayState::Playing {
             return;
         }
+        let replaying_before = self
+            .preview_session
+            .as_ref()
+            .is_some_and(PreviewSession::is_replay_playing);
         let frame = {
             let Some(session) = self.preview_session.as_ref() else {
                 return;
@@ -1943,6 +2027,27 @@ impl EditorApp {
                 self.preview = step.transforms.into_iter().collect();
                 if let Some(session) = self.preview_session.as_ref() {
                     self.play_time = session.play_time();
+                }
+                let replay_finished = replaying_before
+                    && self
+                        .preview_session
+                        .as_ref()
+                        .is_some_and(|session| !session.is_replay_playing());
+                if replay_finished && let Some(expected) = self.expected_preview_hash.take() {
+                    let actual = self
+                        .preview_session
+                        .as_ref()
+                        .map_or(0, PreviewSession::state_hash);
+                    if actual == expected {
+                        self.set_status(format!("Replay verificado: hash {actual:016x}"));
+                    } else {
+                        self.set_status_level(
+                            crate::status::Level::Error,
+                            format!(
+                                "Replay divergente: esperado {expected:016x}, obtenido {actual:016x}"
+                            ),
+                        );
+                    }
                 }
             }
             Err(error) => {
@@ -2591,6 +2696,49 @@ mod tests {
             "la entidad debe caer hacia abajo, no saltar a 0 ({y})"
         );
         app.stop_play();
+    }
+
+    #[test]
+    fn importing_a_replay_reproduces_the_header_hash_without_touching_the_scene() {
+        let ctx = Context::default();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lunar-e61-replay-{unique}"));
+        std::fs::create_dir_all(&root).expect("directorio");
+        let frames: Vec<_> = (1..=3)
+            .map(|n| PreviewInput::default().frame(n * 16_666_667))
+            .collect();
+        let mut expected = PreviewSession::start(&Scene::new());
+        assert_eq!(expected.load_frames(&frames), Ok(frames.len()));
+        assert!(expected.start_replay());
+        for _ in 0..frames.len() {
+            expected
+                .step(PreviewInput::default().frame(u64::MAX))
+                .expect("paso de referencia");
+        }
+        let hash = expected.state_hash();
+        let replay_path = root.join("demo.scene.preview.txt");
+        std::fs::write(&replay_path, crate::preview_io::encode(&frames, hash)).expect("replay");
+
+        let mut app = EditorApp::new(Some(root.join("demo.scene.json")), &ctx);
+        let scene_before = app.document.scene().clone();
+        let undo_before = app.document.can_undo();
+        app.preview_path_text = replay_path.to_string_lossy().into_owned();
+        app.import_preview_replay();
+
+        assert_eq!(app.play_state, PlayState::Playing);
+        assert!(app.preview_session().expect("sesión").is_replay_playing());
+        for _ in 0..frames.len() {
+            app.tick_play(16_666_667.0 / 1_000_000_000.0);
+        }
+        assert!(!app.preview_session().expect("sesión").is_replay_playing());
+        assert_eq!(app.preview_session().expect("sesión").state_hash(), hash);
+        assert!(app.status.contains("Replay verificado"), "{}", app.status);
+        assert_eq!(app.document.scene(), &scene_before);
+        assert_eq!(app.document.can_undo(), undo_before);
+        std::fs::remove_dir_all(&root).expect("limpieza");
     }
 
     #[test]

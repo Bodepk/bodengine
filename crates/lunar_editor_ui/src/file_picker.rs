@@ -19,6 +19,7 @@ pub(crate) const COMPUTER: &str = "<equipo>";
 pub(crate) enum PickerMode {
     Open,
     Save,
+    OpenPreview,
 }
 
 /// Entrada listada en una carpeta.
@@ -57,7 +58,7 @@ impl FilePicker {
     }
 
     pub(crate) fn refresh(&mut self) {
-        match read_directory(Path::new(&self.directory_text)) {
+        match read_entries(Path::new(&self.directory_text), self.mode) {
             Ok(mut entries) => {
                 sort_entries(&mut entries);
                 self.entries = entries;
@@ -147,6 +148,35 @@ pub(crate) fn with_json_extension(name: &str) -> String {
     }
 }
 
+/// Acepta los nombres deterministas generados por E60, sin distinguir mayúsculas.
+#[must_use]
+pub(crate) fn is_preview_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(stem) = lower.strip_suffix(".txt") else {
+        return false;
+    };
+    if stem
+        .strip_suffix(".preview")
+        .is_some_and(|base| !base.is_empty())
+    {
+        return true;
+    }
+    stem.rfind(".preview-").is_some_and(|index| {
+        let suffix = &stem[index + ".preview-".len()..];
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+/// Añade `.preview.txt` si el nombre aún no identifica un replay.
+#[must_use]
+pub(crate) fn with_preview_extension(name: &str) -> String {
+    if is_preview_file(name) {
+        name.to_owned()
+    } else {
+        format!("{name}.preview.txt")
+    }
+}
+
 /// Carpetas primero y después archivos, ordenados sin distinguir mayúsculas.
 pub(crate) fn sort_entries(entries: &mut [Entry]) {
     entries.sort_by(|left, right| {
@@ -157,8 +187,8 @@ pub(crate) fn sort_entries(entries: &mut [Entry]) {
     });
 }
 
-/// Lista carpetas y escenas JSON de `dir`, omitiendo entradas ocultas.
-pub(crate) fn read_directory(dir: &Path) -> std::io::Result<Vec<Entry>> {
+/// Lista carpetas y archivos admitidos por el modo indicado.
+pub(crate) fn read_entries(dir: &Path, mode: PickerMode) -> std::io::Result<Vec<Entry>> {
     if dir == Path::new(COMPUTER) {
         return Ok(computer_entries());
     }
@@ -175,11 +205,17 @@ pub(crate) fn read_directory(dir: &Path) -> std::io::Result<Vec<Entry>> {
                 name,
                 directory: true,
             });
-        } else if kind.is_file() && is_scene_file(&name) {
-            entries.push(Entry {
-                name,
-                directory: false,
-            });
+        } else if kind.is_file() {
+            let accepted = match mode {
+                PickerMode::Open | PickerMode::Save => is_scene_file(&name),
+                PickerMode::OpenPreview => is_preview_file(&name),
+            };
+            if accepted {
+                entries.push(Entry {
+                    name,
+                    directory: false,
+                });
+            }
         }
     }
     Ok(entries)
@@ -202,7 +238,13 @@ pub(crate) fn show(app: &mut EditorApp, ctx: &Context) {
     let mut accept = false;
     let mut cancel = false;
     let at_computer = picker.directory_text == COMPUTER;
-    egui::Window::new("Examinar escenas")
+    let preview_mode = picker.mode == PickerMode::OpenPreview;
+    let title = if preview_mode {
+        "Examinar replays"
+    } else {
+        "Examinar escenas"
+    };
+    egui::Window::new(title)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .collapsible(false)
         .resizable(true)
@@ -271,7 +313,11 @@ pub(crate) fn show(app: &mut EditorApp, ctx: &Context) {
                 ui.label("Archivo:");
                 ui.add(
                     egui::TextEdit::singleline(&mut picker.name)
-                        .hint_text("scene.json")
+                        .hint_text(if preview_mode {
+                            "demo.scene.preview.txt"
+                        } else {
+                            "scene.json"
+                        })
                         .desired_width(240.0),
                 );
             });
@@ -288,8 +334,16 @@ pub(crate) fn show(app: &mut EditorApp, ctx: &Context) {
         app.picker = None;
     } else if accept {
         let dir = PathBuf::from(&picker.directory_text);
-        let name = with_json_extension(&picker.name);
-        let text = dir.join(name).to_string_lossy().into_owned();
+        let text = match picker.mode {
+            PickerMode::OpenPreview => {
+                let name = with_preview_extension(&picker.name);
+                dir.join(name).to_string_lossy().into_owned()
+            }
+            _ => {
+                let name = with_json_extension(&picker.name);
+                dir.join(name).to_string_lossy().into_owned()
+            }
+        };
         match picker.mode {
             PickerMode::Open => {
                 app.path_text = text;
@@ -298,6 +352,10 @@ pub(crate) fn show(app: &mut EditorApp, ctx: &Context) {
             PickerMode::Save => {
                 app.save_as_buffer = text;
                 app.save_as_open = true;
+            }
+            PickerMode::OpenPreview => {
+                app.preview_path_text = text;
+                app.import_preview_replay();
             }
         }
         app.picker = None;
@@ -324,6 +382,23 @@ mod tests {
         assert_eq!(with_json_extension("scene"), "scene.json");
         assert_eq!(with_json_extension("scene.txt"), "scene.txt");
         assert_eq!(with_json_extension(""), "");
+    }
+
+    #[test]
+    fn preview_replay_files_are_detected() {
+        assert!(is_preview_file("demo.scene.preview.txt"));
+        assert!(is_preview_file("DEMO.SCENE.PREVIEW.TXT"));
+        assert!(is_preview_file("demo.scene.preview-12.txt"));
+        assert!(!is_preview_file("scene.json"));
+        assert!(!is_preview_file("demo.scene.preview-x.txt"));
+        assert_eq!(
+            with_preview_extension("demo.scene"),
+            "demo.scene.preview.txt"
+        );
+        assert_eq!(
+            with_preview_extension("demo.scene.preview-1.txt"),
+            "demo.scene.preview-1.txt"
+        );
     }
 
     #[test]
@@ -355,7 +430,7 @@ mod tests {
     #[test]
     fn computer_lists_at_least_one_drive() {
         assert!(!computer_entries().is_empty());
-        let entries = read_directory(Path::new(COMPUTER)).expect("unidades");
+        let entries = read_entries(Path::new(COMPUTER), PickerMode::Open).expect("unidades");
         assert_eq!(entries, computer_entries());
     }
 
@@ -391,7 +466,7 @@ mod tests {
 
     #[test]
     fn tracked_scene_fixture_is_listed() {
-        let entries = read_directory(&fixture_dir()).expect("directorio");
+        let entries = read_entries(&fixture_dir(), PickerMode::Open).expect("directorio");
         assert!(
             entries
                 .iter()

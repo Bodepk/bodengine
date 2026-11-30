@@ -8,6 +8,7 @@ use egui::{Color32, Rect, RichText, Stroke, Ui, Vec2};
 use lunar_editor::preview::PreviewSession;
 
 use crate::app::EditorApp;
+use crate::file_picker::PickerMode;
 use crate::play::PlayState;
 
 /// Texto de ayuda del control actualmente bajo el cursor.
@@ -166,6 +167,15 @@ pub(crate) fn play_controls(app: &mut EditorApp, ui: &mut Ui) {
         }
         match app.play_state {
             PlayState::Stopped => {
+                let load = ui.button("Cargar replay");
+                let replay_path = app.preview_path_text.clone();
+                app.viewport_hint.hover(
+                    &load,
+                    format!("Reproducir {replay_path} desde la escena actual"),
+                );
+                if load.clicked() {
+                    app.begin_picker(PickerMode::OpenPreview);
+                }
                 let play = ui.button("▶ Play");
                 app.viewport_hint
                     .hover(&play, "Reproducir la escena (Espacio)");

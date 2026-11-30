@@ -31,9 +31,8 @@ pub(crate) fn encode(frames: &[PreviewFrame], hash: u64) -> String {
     text
 }
 
-/// Huella declarada en la cabecera, si es válida. Se consumirá en E61.
+/// Huella declarada en la cabecera, si es válida.
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn parse_hash(text: &str) -> Option<u64> {
     text.lines()
         .find_map(|line| line.trim().strip_prefix("# hash "))
@@ -41,9 +40,7 @@ pub(crate) fn parse_hash(text: &str) -> Option<u64> {
 }
 
 /// Parsea un fichero de replay, devolviendo frames válidos y errores localizados.
-/// Se consumirá en E61.
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn parse(text: &str) -> (Vec<PreviewFrame>, Vec<String>) {
     let mut frames = Vec::new();
     let mut errors = Vec::new();
@@ -120,6 +117,44 @@ pub(crate) fn export_path(scene: &Path) -> PathBuf {
         }
     }
     parent.join(format!("{stem}.preview-{}.txt", std::process::id()))
+}
+
+/// Ruta existente más reciente junto a la escena, o la primera si no hay nada.
+#[must_use]
+pub(crate) fn import_path(scene: &Path) -> PathBuf {
+    let stem = scene
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("preview");
+    let parent = scene
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let first = parent.join(format!("{stem}.preview.txt"));
+    if first.exists() {
+        return first;
+    }
+    let prefix = format!("{stem}.preview-");
+    let mut best: Option<(u64, PathBuf)> = None;
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let Some(suffix) = rest.strip_suffix(".txt") else {
+                continue;
+            };
+            let Ok(number) = suffix.parse::<u64>() else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|(current, _)| number > *current) {
+                best = Some((number, entry.path()));
+            }
+        }
+    }
+    best.map_or(first, |(_, path)| path)
 }
 
 /// Exporta la grabación activa sin tocar la escena ni el historial.
@@ -267,8 +302,12 @@ mod tests {
         let first = root.join("demo.scene.preview.txt");
         std::fs::write(&first, "previo").expect("fichero previo");
         assert_eq!(export_path(&scene), root.join("demo.scene.preview-1.txt"));
+        assert_eq!(import_path(&scene), first);
         std::fs::write(root.join("demo.scene.preview-1.txt"), "previo").expect("fichero previo");
         assert_eq!(export_path(&scene), root.join("demo.scene.preview-2.txt"));
+        assert_eq!(import_path(&scene), first);
+        std::fs::remove_file(&first).expect("limpieza parcial");
+        assert_eq!(import_path(&scene), root.join("demo.scene.preview-1.txt"));
         std::fs::remove_dir_all(&root).expect("limpieza");
     }
 }
