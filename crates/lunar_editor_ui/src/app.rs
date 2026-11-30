@@ -19,7 +19,7 @@ use crate::import_options::{ImportOptions, ReimportWatcher};
 use crate::layout;
 use crate::lights::{Light, LightMap, MAP_FILE as LIGHT_MAP_FILE};
 use crate::materials::{MAP_FILE as MATERIAL_MAP_FILE, Material, MaterialLibrary, MaterialMap};
-use crate::play::{PlayState, input_from_ctx};
+use crate::play::{PlayState, PreviewVerification, input_from_ctx};
 use crate::recent;
 use crate::status::{ConsoleFilter, LogEntry};
 use crate::tools::{EntityTemplate, TransformMode, TransformSpace};
@@ -190,6 +190,7 @@ pub(crate) struct EditorApp {
     preview_input: PreviewInput,
     pub(crate) preview_path_text: String,
     expected_preview_hash: Option<u64>,
+    pub(crate) preview_verification: PreviewVerification,
     pub(crate) pending_action: Option<PendingAction>,
     pub(crate) save_as_open: bool,
     pub(crate) save_as_buffer: String,
@@ -341,6 +342,7 @@ impl EditorApp {
             preview_input: PreviewInput::default(),
             preview_path_text,
             expected_preview_hash: None,
+            preview_verification: PreviewVerification::Pending,
             pending_action: None,
             save_as_open: false,
             save_as_buffer: path_text.clone(),
@@ -786,6 +788,7 @@ impl EditorApp {
         self.play_state = PlayState::Stopped;
         self.preview_session = None;
         self.expected_preview_hash = None;
+        self.preview_verification = PreviewVerification::Pending;
         self.preview_input = PreviewInput::default();
         self.preview.clear();
         self.drag = CanvasDrag::None;
@@ -2007,6 +2010,7 @@ impl EditorApp {
         }
         self.preview_session = Some(session);
         self.expected_preview_hash = crate::preview_io::parse_hash(&text);
+        self.preview_verification = PreviewVerification::Pending;
         self.preview_input = PreviewInput::default();
         self.preview.clear();
         self.drag = CanvasDrag::None;
@@ -2030,6 +2034,7 @@ impl EditorApp {
         let bodies = session.body_count();
         self.preview_session = Some(session);
         self.expected_preview_hash = None;
+        self.preview_verification = PreviewVerification::Pending;
         self.preview_input = PreviewInput::default();
         self.preview.clear();
         self.drag = CanvasDrag::None;
@@ -2076,6 +2081,7 @@ impl EditorApp {
         self.play_state = PlayState::Stopped;
         self.play_time = 0.0;
         self.expected_preview_hash = None;
+        self.preview_verification = PreviewVerification::Pending;
         self.clear_preview_issues();
         self.preview_input = PreviewInput::default();
         self.preview.clear();
@@ -2143,9 +2149,13 @@ impl EditorApp {
                         .as_ref()
                         .map_or(0, PreviewSession::state_hash);
                     if actual == expected {
+                        self.preview_verification =
+                            PreviewVerification::Verified { expected, actual };
                         self.set_preview_issues(Vec::new());
                         self.set_status(format!("Replay verificado: hash {actual:016x}"));
                     } else {
+                        self.preview_verification =
+                            PreviewVerification::Divergent { expected, actual };
                         let message = format!(
                             "Replay divergente: esperado {expected:016x}, obtenido {actual:016x}"
                         );
@@ -2886,12 +2896,22 @@ mod tests {
 
         assert_eq!(app.play_state, PlayState::Playing);
         assert!(app.preview_session().expect("sesión").is_replay_playing());
+        assert_eq!(app.preview_verification, PreviewVerification::Pending);
         for _ in 0..frames.len() {
             app.tick_play(16_666_667.0 / 1_000_000_000.0);
         }
         assert!(!app.preview_session().expect("sesión").is_replay_playing());
         assert_eq!(app.preview_session().expect("sesión").state_hash(), hash);
         assert!(app.status.contains("Replay verificado"), "{}", app.status);
+        assert_eq!(
+            app.preview_verification,
+            PreviewVerification::Verified {
+                expected: hash,
+                actual: hash
+            }
+        );
+        app.stop_play();
+        assert_eq!(app.preview_verification, PreviewVerification::Pending);
         assert_eq!(app.document.scene(), &scene_before);
         assert_eq!(app.document.can_undo(), undo_before);
         std::fs::remove_dir_all(&root).expect("limpieza");

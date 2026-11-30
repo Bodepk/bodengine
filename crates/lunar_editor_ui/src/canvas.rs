@@ -252,7 +252,13 @@ pub(crate) fn canvas_ui(app: &mut EditorApp, ui: &mut Ui) {
         handle_pointer(app, ui, &response, rect, view, pointer, &items);
         commit_drag(app, ui, &items);
     }
-    crate::viewport_bar::preview_hud(ui, rect, app.play_state, app.preview_session());
+    crate::viewport_bar::preview_hud(
+        ui,
+        rect,
+        app.play_state,
+        app.preview_session(),
+        app.preview_verification,
+    );
     app.viewport_hint.paint(ui, rect);
 }
 

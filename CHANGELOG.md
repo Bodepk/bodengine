@@ -63,6 +63,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - E68 del editor y ADR-079: `preview export [ruta]` admite un destino explícito con nombre único y lo recuerda como ruta sugerida.
 - E69 del editor y ADR-080: el codec exige cabecera y hash válido, e informa de cabecera ausente, hash duplicado o hash inválido.
 - E70 del editor y ADR-081: la carga de replays se limita a 10 000 frames con error localizado al superar el límite.
+- E71 del editor y ADR-082: el resultado de la verificación persiste en la sesión y se muestra en `preview status` y en el HUD de los dos viewports.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.

@@ -9,7 +9,7 @@ use lunar_editor::preview::PreviewSession;
 
 use crate::app::EditorApp;
 use crate::file_picker::PickerMode;
-use crate::play::PlayState;
+use crate::play::{PlayState, PreviewVerification};
 
 /// Texto de ayuda del control actualmente bajo el cursor.
 #[derive(Debug, Default)]
@@ -62,12 +62,16 @@ impl ViewportHint {
 
 /// Texto del HUD de diagnóstico del Play (ADR-068).
 #[must_use]
-pub(crate) fn preview_hud_text(state: PlayState, session: &PreviewSession) -> String {
+pub(crate) fn preview_hud_text(
+    state: PlayState,
+    session: &PreviewSession,
+    verification: PreviewVerification,
+) -> String {
     let input = session.input();
     let keys = input.keys();
     let mouse = input.mouse();
     format!(
-        "{}\n{:.2}s · frames {} · ticks {}\nsubsteps {} · drop {}ns · bodies {}\ngrab {} · frames {} · replay {}\nkeys {:08b} · mouse {:08b}\nhash {:016x}",
+        "{}\n{:.2}s · frames {} · ticks {}\nsubsteps {} · drop {}ns · bodies {}\ngrab {} · frames {} · replay {}\nkeys {:08b} · mouse {:08b}\nhash {:016x}\n{}",
         state.label(),
         session.play_time(),
         session.frame_count(),
@@ -85,6 +89,7 @@ pub(crate) fn preview_hud_text(state: PlayState, session: &PreviewSession) -> St
         keys,
         mouse,
         session.state_hash(),
+        verification.label(),
     )
 }
 
@@ -94,12 +99,13 @@ pub(crate) fn preview_hud(
     rect: Rect,
     state: PlayState,
     session: Option<&PreviewSession>,
+    verification: PreviewVerification,
 ) {
     let Some(session) = session else {
         return;
     };
-    let width = 330.0f32.min(rect.width().max(80.0));
-    let height = 108.0f32.min(rect.height().max(48.0));
+    let width = 360.0f32.min(rect.width().max(80.0));
+    let height = 126.0f32.min(rect.height().max(48.0));
     let panel = Rect::from_min_size(
         rect.left_top() + Vec2::new(8.0, 8.0),
         Vec2::new(width, height),
@@ -118,7 +124,7 @@ pub(crate) fn preview_hud(
     ui.put(
         panel.shrink(8.0),
         egui::Label::new(
-            RichText::new(preview_hud_text(state, session))
+            RichText::new(preview_hud_text(state, session, verification))
                 .small()
                 .color(Color32::from_gray(235)),
         )
@@ -211,7 +217,10 @@ mod tests {
     use egui::{Context, Pos2, RawInput};
     use lunar_scenes::Scene;
 
-    fn hud_texts(session: Option<&PreviewSession>) -> Vec<String> {
+    fn hud_texts(
+        session: Option<&PreviewSession>,
+        verification: PreviewVerification,
+    ) -> Vec<String> {
         let ctx = Context::default();
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
         let input = RawInput {
@@ -223,7 +232,7 @@ mod tests {
                 .max_rect(rect)
                 .layout(egui::Layout::top_down(egui::Align::Min));
             let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("preview-hud"), builder);
-            preview_hud(&mut ui, rect, PlayState::Playing, session);
+            preview_hud(&mut ui, rect, PlayState::Playing, session, verification);
         });
         output.textures_delta.clear();
         output
@@ -239,22 +248,46 @@ mod tests {
     #[test]
     fn preview_hud_text_exposes_diagnostics() {
         let session = PreviewSession::start(&Scene::new());
-        let text = preview_hud_text(PlayState::Paused, &session);
+        let text = preview_hud_text(PlayState::Paused, &session, PreviewVerification::Pending);
         assert!(text.starts_with("En pausa\n"), "{text}");
         assert!(text.contains("frames 0"), "{text}");
         assert!(text.contains("ticks 0"), "{text}");
         assert!(text.contains(&format!("hash {:016x}", session.state_hash())));
+        assert!(text.contains("verificación pendiente"), "{text}");
+
+        let verified = preview_hud_text(
+            PlayState::Playing,
+            &session,
+            PreviewVerification::Verified {
+                expected: 0x1234,
+                actual: 0x1234,
+            },
+        );
+        assert!(verified.contains("replay verificado"), "{verified}");
+        let divergent = preview_hud_text(
+            PlayState::Playing,
+            &session,
+            PreviewVerification::Divergent {
+                expected: 0x1234,
+                actual: 0x5678,
+            },
+        );
+        assert!(divergent.contains("replay divergente"), "{divergent}");
     }
 
     #[test]
     fn preview_hud_is_painted_only_with_a_session() {
         let session = PreviewSession::start(&Scene::new());
-        let texts = hud_texts(Some(&session));
+        let texts = hud_texts(Some(&session), PreviewVerification::Pending);
         assert!(
             texts.iter().any(|text| text.contains("En juego")),
             "{texts:?}"
         );
-        assert!(!hud_texts(None).iter().any(|text| text.contains("En juego")));
+        assert!(
+            !hud_texts(None, PreviewVerification::Pending)
+                .iter()
+                .any(|text| text.contains("En juego"))
+        );
     }
 
     #[test]

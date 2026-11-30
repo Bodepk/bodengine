@@ -27,6 +27,36 @@ impl PlayState {
     }
 }
 
+/// Resultado de la última comparación de huellas de un replay (E71, ADR-082).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PreviewVerification {
+    #[default]
+    Pending,
+    Verified {
+        expected: u64,
+        actual: u64,
+    },
+    Divergent {
+        expected: u64,
+        actual: u64,
+    },
+}
+
+impl PreviewVerification {
+    #[must_use]
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Pending => "verificación pendiente".to_owned(),
+            Self::Verified { expected, actual } => {
+                format!("replay verificado · {expected:016x} = {actual:016x}")
+            }
+            Self::Divergent { expected, actual } => {
+                format!("replay divergente · esperado {expected:016x}, obtenido {actual:016x}")
+            }
+        }
+    }
+}
+
 /// Traduce el input de `egui` a los códigos estables de la bridge.
 pub(crate) fn input_from_ctx(ctx: &Context) -> PreviewInput {
     ctx.input(|input| {

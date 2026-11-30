@@ -401,7 +401,7 @@ fn preview_status(app: &EditorApp) -> String {
     let state = app.play_state;
     app.preview_session().map_or_else(
         || "Sin sesión de preview; usa «preview record» o «preview replay»".to_owned(),
-        |session| crate::viewport_bar::preview_hud_text(state, session),
+        |session| crate::viewport_bar::preview_hud_text(state, session, app.preview_verification),
     )
 }
 
@@ -786,6 +786,10 @@ mod tests {
                 .expect("sesión de replay")
                 .is_replay_playing()
         );
+        assert_eq!(
+            app.preview_verification,
+            crate::play::PreviewVerification::Pending
+        );
         for _ in 0..frames.len() {
             app.tick_play(16_666_667.0 / 1_000_000_000.0);
         }
@@ -794,10 +798,22 @@ mod tests {
             "{}",
             app.status_text()
         );
+        assert_eq!(
+            app.preview_verification,
+            crate::play::PreviewVerification::Verified {
+                expected: hash,
+                actual: hash
+            }
+        );
 
         let status = execute(&mut app, parse("preview status").unwrap());
         assert_eq!(status.level, Level::Info);
         assert!(status.message.contains("hash"), "{}", status.message);
+        assert!(
+            status.message.contains("replay verificado"),
+            "{}",
+            status.message
+        );
 
         let _ = execute(&mut app, parse("preview stop").unwrap());
         let wrong = root.join("wrong.preview.txt");
@@ -808,6 +824,10 @@ mod tests {
             parse(&format!("preview replay \"{wrong_arg}\"")).unwrap(),
         );
         assert_eq!(loaded_wrong.level, Level::Info);
+        assert_eq!(
+            app.preview_verification,
+            crate::play::PreviewVerification::Pending
+        );
         for _ in 0..frames.len() {
             app.tick_play(16_666_667.0 / 1_000_000_000.0);
         }
@@ -816,6 +836,10 @@ mod tests {
             "{}",
             app.status_text()
         );
+        assert!(matches!(
+            app.preview_verification,
+            crate::play::PreviewVerification::Divergent { .. }
+        ));
         assert!(app.validation_issues.iter().any(|issue| {
             issue.category == crate::validation::IssueCategory::Preview
                 && issue.message.contains("Replay divergente")
