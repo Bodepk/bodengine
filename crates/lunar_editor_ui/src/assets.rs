@@ -8,8 +8,11 @@ use std::path::{Path, PathBuf};
 
 use egui::{Color32, Context, Sense, TextureHandle, Ui, Vec2};
 use lunar_assets::ImageStore;
+use lunar_editor::EditorCommand;
+use lunar_scenes::{Component, Transform, normalize_asset_path};
 
 use crate::app::EditorApp;
+use crate::helpers::{audio_component, image_component, next_entity_id};
 
 /// Prefijo del payload que viaja del panel de assets al lienzo.
 pub(crate) const ASSET_PAYLOAD_PREFIX: &str = "lunar-asset:";
@@ -666,10 +669,162 @@ pub(crate) fn assets_ui(app: &mut EditorApp, ui: &mut Ui) {
     }
 }
 
+/// Crea una entidad desde un asset cargado, aplicando todos los cambios por
+/// `EditorApp::apply` (E82, ADR-094).
+pub(crate) fn create_entity(app: &mut EditorApp, asset: &str, position: [f32; 2]) {
+    if !app.ensure_editable() {
+        return;
+    }
+    let Some(kind) = app.assets.kind(asset) else {
+        app.set_status(format!("Asset no cargado: {asset}"));
+        return;
+    };
+    if kind == AssetKind::Material {
+        app.assign_material_to_selection(Some(asset));
+        return;
+    }
+    let id = next_entity_id(app.document.scene());
+    let name = PathBuf::from(asset)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("Entidad {id}"));
+    app.apply(EditorCommand::CreateEntity {
+        id,
+        name: Some(name),
+    });
+    let component = match kind {
+        AssetKind::Image => image_component(asset),
+        AssetKind::Audio => audio_component(asset, 0.5, false),
+        AssetKind::Mesh => Component::Mesh {
+            asset: normalize_asset_path(asset),
+            primitive: None,
+        },
+        AssetKind::Material => unreachable!("los materiales se asignan arriba"),
+    };
+    app.apply(EditorCommand::AddComponent { id, component });
+    let scale = if kind == AssetKind::Mesh {
+        crate::import_options::load_for(&app.assets.root, asset)
+            .gltf
+            .scale
+    } else {
+        1.0
+    };
+    app.apply(EditorCommand::SetTransform {
+        id,
+        transform: Transform {
+            translation: [position[0], position[1], 0.0],
+            scale: [scale; 3],
+            ..Transform::default()
+        },
+    });
+    app.set_status(format!("Creada entidad #{id} desde {asset}"));
+}
+
+/// Carga las opciones del asset seleccionado solo cuando cambia la ruta.
+pub(crate) fn refresh_options(app: &mut EditorApp) {
+    let Some(path) = app.selected_asset.clone() else {
+        app.asset_options_path = None;
+        return;
+    };
+    if app.asset_options_path.as_deref() == Some(path.as_str()) {
+        return;
+    }
+    app.asset_options = crate::import_options::load_for(&app.assets.root, &path);
+    app.asset_options_path = Some(path);
+}
+
+/// Persiste las opciones en el `.meta` y recarga las miniaturas afectadas.
+pub(crate) fn save_options(app: &mut EditorApp, ctx: &Context) {
+    let Some(path) = app.selected_asset.clone() else {
+        return;
+    };
+    let options = app.asset_options;
+    match crate::import_options::save_for(&app.assets.root, &path, &options) {
+        Ok(()) => {
+            let changed_texture = app.assets.kind(&path) == Some(AssetKind::Image);
+            app.assets.reload(ctx);
+            crate::guids::refresh(app);
+            app.asset_options_path = None;
+            refresh_options(app);
+            let suffix = if changed_texture {
+                " (miniatura actualizada)"
+            } else {
+                ""
+            };
+            app.set_status(format!("Opciones guardadas en {path}.meta{suffix}"));
+        }
+        Err(error) => app.set_status_level(
+            crate::status::Level::Error,
+            format!("No se pudieron guardar opciones de {path}: {error}"),
+        ),
+    }
+}
+
+/// Sondeo cooperativo de cambios en disco, sin hilos (E82, ADR-094).
+pub(crate) fn tick_reimport(app: &mut EditorApp, ctx: &Context, now_ms: u64) {
+    const INTERVAL_MS: u64 = 750;
+    let samples = crate::import_options::sample(&app.assets.root, &app.assets.entries);
+    let missing = app.reimport.missing(&samples);
+    let changed = app.reimport.poll(&samples, now_ms, INTERVAL_MS);
+    if changed.is_empty() && missing.is_empty() {
+        return;
+    }
+    app.assets.reload(ctx);
+    crate::guids::refresh(app);
+    app.asset_options_path = None;
+    refresh_options(app);
+    let (rewritten, broken) = crate::guids::rewrite_paths(app);
+    let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
+    let message = if missing.is_empty() {
+        format!(
+            "Reimportado(s): {} asset(s) cambiado(s){suffix}",
+            changed.len()
+        )
+    } else {
+        format!(
+            "Reimportado(s): {} cambiado(s), {} desaparecido(s){suffix}",
+            changed.len(),
+            missing.len()
+        )
+    };
+    app.set_status(message);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::Context;
+    use lunar_editor::EditorDocument;
+
+    #[test]
+    fn create_entity_from_mesh_applies_meta_scale() {
+        let root = std::env::temp_dir().join(format!("lunar_e82_assets_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        std::fs::write(
+            root.join("ship.glb.meta"),
+            "guid=0123456789abcdef0123456789abcdef\ngltf.scale=2\n",
+        )
+        .expect("meta");
+
+        let ctx = Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.assets.root = root.clone();
+        app.assets.entries = vec![AssetEntry {
+            path: "ship.glb".to_owned(),
+            kind: AssetKind::Mesh,
+        }];
+        app.document = EditorDocument::new();
+        create_entity(&mut app, "ship.glb", [4.0, 6.0]);
+
+        let scene = app.document.scene();
+        assert_eq!(scene.entities.len(), 1);
+        let entity = &scene.entities[0];
+        assert_eq!(entity.transform.translation, [4.0, 6.0, 0.0]);
+        assert_eq!(entity.transform.scale, [2.0, 2.0, 2.0]);
+        assert_eq!(entity.components.len(), 1);
+        assert_eq!(entity.components[0].asset_path(), Some("ship.glb"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn classifies_supported_extensions() {

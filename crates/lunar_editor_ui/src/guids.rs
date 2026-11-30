@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use lunar_editor::EditorCommand;
 use lunar_scenes::{Component, Scene};
 
+use crate::app::EditorApp;
 use crate::assets::AssetEntry;
 
 /// Sufijo del fichero lateral que guarda el GUID de un asset.
@@ -266,6 +268,44 @@ pub(crate) fn rebuild(root: &Path, entries: &[AssetEntry]) -> GuidIndex {
     index
 }
 
+/// Refresca el índice en memoria sin crear `.meta` (E82, ADR-094).
+pub(crate) fn refresh(app: &mut EditorApp) {
+    if app.assets.error.is_some() {
+        app.guid_index = GuidIndex::default();
+        return;
+    }
+    app.guid_index = load(&app.assets.root, &app.assets.entries);
+}
+
+/// Regenera el índice y persiste los `.meta` ausentes (E82, ADR-094).
+pub(crate) fn rebuild_for(app: &mut EditorApp) {
+    if app.assets.error.is_some() {
+        app.guid_index = GuidIndex::default();
+        return;
+    }
+    app.guid_index = rebuild(&app.assets.root, &app.assets.entries);
+}
+
+/// Reescribe las rutas resueltas por GUID en un solo paso de undo (E82).
+pub(crate) fn rewrite_paths(app: &mut EditorApp) -> (usize, Vec<String>) {
+    if app.assets.error.is_some() || app.guid_index.is_empty() {
+        return (0, Vec::new());
+    }
+    let broken = broken_paths(app.document.scene(), &app.guid_index);
+    let changes = path_changes(app.document.scene(), &app.guid_index);
+    if changes.is_empty() {
+        return (0, broken);
+    }
+    let count = changes.len();
+    let history = app.document.undo_len();
+    app.apply(EditorCommand::SetComponents { changes });
+    if app.document.undo_len() > history {
+        (count, broken)
+    } else {
+        (0, broken)
+    }
+}
+
 /// Componente clonado con la ruta de asset sustituida; los componentes sin
 /// asset se devuelven igual.
 #[must_use]
@@ -363,7 +403,44 @@ pub(crate) fn describe_guid_changes(rewritten: usize, broken: &[String]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::Context;
+    use lunar_editor::EditorDocument;
     use lunar_scenes::{AnimationClip, SceneEntity, SpriteMeta};
+
+    #[test]
+    fn rewrite_paths_uses_guid_aliases_in_one_undo_step() {
+        let id = guid(9);
+        let ctx = Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.assets.error = None;
+        app.document = EditorDocument::new();
+        app.guid_index = GuidIndex::from_pairs(
+            &[("new.png".to_owned(), id.clone())],
+            &GuidIndex::from_previous(HashMap::from([(id, "old.png".to_owned())])),
+        );
+        app.document
+            .apply(EditorCommand::CreateEntity { id: 1, name: None })
+            .expect("crear entidad");
+        app.document
+            .apply(EditorCommand::AddComponent {
+                id: 1,
+                component: Component::Image {
+                    asset: "old.png".to_owned(),
+                },
+            })
+            .expect("añadir componente");
+        let history = app.document.undo_len();
+
+        let (count, broken) = rewrite_paths(&mut app);
+
+        assert_eq!(count, 1);
+        assert!(broken.is_empty());
+        assert_eq!(
+            app.document.scene().entities[0].components[0].asset_path(),
+            Some("new.png")
+        );
+        assert_eq!(app.document.undo_len(), history + 1);
+    }
 
     #[test]
     fn describing_guid_changes_keeps_the_status_suffix_stable() {

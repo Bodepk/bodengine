@@ -119,9 +119,9 @@ pub(crate) struct EditorApp {
     pub(crate) selected_asset: Option<String>,
     /// Opciones del asset seleccionado y ruta a la que pertenecen (E17).
     pub(crate) asset_options: ImportOptions,
-    asset_options_path: Option<String>,
+    pub(crate) asset_options_path: Option<String>,
     /// Sondeo cooperativo de huellas en disco (E17, ADR-036).
-    reimport: ReimportWatcher,
+    pub(crate) reimport: ReimportWatcher,
     /// Enlaces declarativos del fichero lateral `scripts.map.txt` (E20).
     pub(crate) script_map: crate::scripts::ScriptMap,
     script_undo: Vec<crate::scripts::ScriptMap>,
@@ -1498,41 +1498,18 @@ impl EditorApp {
 
     /// Lee los `.meta` existentes sin crear ficheros; se usa al abrir y guardar.
     fn refresh_guids(&mut self) {
-        if self.assets.error.is_some() {
-            self.guid_index = crate::guids::GuidIndex::default();
-            return;
-        }
-        self.guid_index = crate::guids::load(&self.assets.root, &self.assets.entries);
+        crate::guids::refresh(self);
     }
 
     /// Genera los `.meta` ausentes y persiste el índice tras un escaneo explícito.
     fn rebuild_guids(&mut self) {
-        if self.assets.error.is_some() {
-            self.guid_index = crate::guids::GuidIndex::default();
-            return;
-        }
-        self.guid_index = crate::guids::rebuild(&self.assets.root, &self.assets.entries);
+        crate::guids::rebuild_for(self);
     }
 
     /// Reescribe en memoria las rutas resueltas por GUID en un solo paso de
     /// undo. Las referencias desconocidas se devuelven para informar, sin tocarlas.
     fn rewrite_asset_paths(&mut self) -> (usize, Vec<String>) {
-        if self.assets.error.is_some() || self.guid_index.is_empty() {
-            return (0, Vec::new());
-        }
-        let broken = crate::guids::broken_paths(self.document.scene(), &self.guid_index);
-        let changes = crate::guids::path_changes(self.document.scene(), &self.guid_index);
-        if changes.is_empty() {
-            return (0, broken);
-        }
-        let count = changes.len();
-        let history = self.document.undo_len();
-        self.apply(EditorCommand::SetComponents { changes });
-        if self.document.undo_len() > history {
-            (count, broken)
-        } else {
-            (0, broken)
-        }
+        crate::guids::rewrite_paths(self)
     }
 
     pub(crate) fn reload_assets(&mut self, ctx: &Context) {
@@ -1558,122 +1535,22 @@ impl EditorApp {
     /// Carga las opciones del asset seleccionado solo cuando cambia la ruta,
     /// para que los campos editables no se sobrescriban en cada frame.
     pub(crate) fn refresh_asset_options(&mut self) {
-        let Some(path) = self.selected_asset.clone() else {
-            self.asset_options_path = None;
-            return;
-        };
-        if self.asset_options_path.as_deref() == Some(path.as_str()) {
-            return;
-        }
-        self.asset_options = crate::import_options::load_for(&self.assets.root, &path);
-        self.asset_options_path = Some(path);
+        crate::assets::refresh_options(self);
     }
 
     /// Persiste las opciones en el `.meta` y recarga las miniaturas afectadas.
     pub(crate) fn save_asset_options(&mut self, ctx: &Context) {
-        let Some(path) = self.selected_asset.clone() else {
-            return;
-        };
-        let options = self.asset_options;
-        match crate::import_options::save_for(&self.assets.root, &path, &options) {
-            Ok(()) => {
-                let changed_texture = self.assets.kind(&path) == Some(AssetKind::Image);
-                self.assets.reload(ctx);
-                self.refresh_guids();
-                self.asset_options_path = None;
-                self.refresh_asset_options();
-                let suffix = if changed_texture {
-                    " (miniatura actualizada)"
-                } else {
-                    ""
-                };
-                self.set_status(format!("Opciones guardadas en {path}.meta{suffix}"));
-            }
-            Err(error) => self.set_status_level(
-                crate::status::Level::Error,
-                format!("No se pudieron guardar opciones de {path}: {error}"),
-            ),
-        }
+        crate::assets::save_options(self, ctx);
     }
 
     /// Sondeo cooperativo de cambios en disco. No crea hilos y solo muta la
     /// escena a través de `rewrite_asset_paths` cuando una ruta resuelta cambia.
     pub(crate) fn tick_reimport(&mut self, ctx: &Context, now_ms: u64) {
-        const INTERVAL_MS: u64 = 750;
-        let samples = crate::import_options::sample(&self.assets.root, &self.assets.entries);
-        let missing = self.reimport.missing(&samples);
-        let changed = self.reimport.poll(&samples, now_ms, INTERVAL_MS);
-        if changed.is_empty() && missing.is_empty() {
-            return;
-        }
-        self.assets.reload(ctx);
-        self.refresh_guids();
-        self.asset_options_path = None;
-        self.refresh_asset_options();
-        let (rewritten, broken) = self.rewrite_asset_paths();
-        let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
-        let message = if missing.is_empty() {
-            format!(
-                "Reimportado(s): {} asset(s) cambiado(s){suffix}",
-                changed.len()
-            )
-        } else {
-            format!(
-                "Reimportado(s): {} cambiado(s), {} desaparecido(s){suffix}",
-                changed.len(),
-                missing.len()
-            )
-        };
-        self.set_status(message);
+        crate::assets::tick_reimport(self, ctx, now_ms);
     }
 
     pub(crate) fn create_entity_from_asset(&mut self, asset: &str, position: [f32; 2]) {
-        if !self.ensure_editable() {
-            return;
-        }
-        let Some(kind) = self.assets.kind(asset) else {
-            self.set_status(format!("Asset no cargado: {asset}"));
-            return;
-        };
-        if kind == AssetKind::Material {
-            self.assign_material_to_selection(Some(asset));
-            return;
-        }
-        let id = next_entity_id(self.document.scene());
-        let name = PathBuf::from(asset)
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("Entidad {id}"));
-        self.apply(EditorCommand::CreateEntity {
-            id,
-            name: Some(name),
-        });
-        let component = match kind {
-            AssetKind::Image => image_component(asset),
-            AssetKind::Audio => audio_component(asset, 0.5, false),
-            AssetKind::Mesh => Component::Mesh {
-                asset: normalize_asset_path(asset),
-                primitive: None,
-            },
-            AssetKind::Material => unreachable!("los materiales se asignan arriba"),
-        };
-        self.apply(EditorCommand::AddComponent { id, component });
-        let scale = if kind == AssetKind::Mesh {
-            crate::import_options::load_for(&self.assets.root, asset)
-                .gltf
-                .scale
-        } else {
-            1.0
-        };
-        self.apply(EditorCommand::SetTransform {
-            id,
-            transform: Transform {
-                translation: [position[0], position[1], 0.0],
-                scale: [scale; 3],
-                ..Transform::default()
-            },
-        });
-        self.set_status(format!("Creada entidad #{id} desde {asset}"));
+        crate::assets::create_entity(self, asset, position);
     }
 
     /// Crea una entidad desde una plantilla, usando el primer asset del panel
