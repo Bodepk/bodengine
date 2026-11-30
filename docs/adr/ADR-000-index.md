@@ -107,6 +107,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [088](ADR-088-consolidacion-exportacion-validacion.md) | Consolidación de la exportación del informe de validación (E76) | Aceptada |
 | [089](ADR-089-cierre-fase-8.md) | Cierre de la Fase 8 del editor (E77) | Aceptada |
 | [090](ADR-090-particion-app-rs-helpers.md) | Primera partición de `app.rs`: helpers puros (E78) | Aceptada |
+| [091](ADR-091-particion-app-rs-preferencias.md) | Partición de `app.rs`: preferencias (E79) | Aceptada |
 
 ## Consecuencias
 

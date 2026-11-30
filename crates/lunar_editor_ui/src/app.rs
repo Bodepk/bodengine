@@ -964,35 +964,6 @@ impl EditorApp {
         self.selection_anchor = None;
     }
 
-    /// Vista de las preferencias que se persisten (ADR-031/044).
-    pub(crate) fn editor_settings(&self) -> crate::settings::EditorSettings {
-        crate::settings::EditorSettings {
-            assets_root: self.assets_root_text.clone(),
-            center: self.view_center,
-            zoom: self.zoom,
-            show_grid: self.show_grid,
-            show_grid3d: self.show_grid3d,
-            show_colliders: self.show_colliders,
-            snap: self.snap,
-            transform_space: self.transform_space,
-            shading_mode: self.shading_mode,
-            asset_view: self.asset_view,
-            hierarchy_width: self.hierarchy_width,
-            assets_width: self.assets_width,
-            inspector_width: self.inspector_width,
-            console_height: self.console_height,
-            view_mode: self.view_mode,
-            camera: self.camera3d,
-            show_log: self.show_log,
-            show_history: self.show_history,
-            show_validation: self.show_validation,
-            show_timeline: self.show_timeline,
-            show_environment: self.show_environment,
-            show_ui_editor: self.show_ui_editor,
-            preview_path: self.preview_path_text.clone(),
-        }
-    }
-
     /// Refleja los tamaños leídos de los paneles de `egui`, acotándolos con
     /// `layout.rs`. Devuelve si alguno cambió para guardar las preferencias.
     pub(crate) fn sync_panel_sizes(
@@ -1002,19 +973,7 @@ impl EditorApp {
         inspector: f32,
         console: f32,
     ) -> bool {
-        let hierarchy = layout::hierarchy_width(hierarchy);
-        let assets = layout::assets_width(assets);
-        let inspector = layout::inspector_width(inspector);
-        let console = layout::console_height(console);
-        let changed = self.hierarchy_width != hierarchy
-            || self.assets_width != assets
-            || self.inspector_width != inspector
-            || self.console_height != console;
-        self.hierarchy_width = hierarchy;
-        self.assets_width = assets;
-        self.inspector_width = inspector;
-        self.console_height = console;
-        changed
+        crate::settings::sync_panel_sizes(self, hierarchy, assets, inspector, console)
     }
 
     /// Compara las ventanas auxiliares con la última combinación persistida.
@@ -1046,7 +1005,7 @@ impl EditorApp {
     /// Persiste las preferencias de la GUI (ADR-031). Un fallo de escritura no
     /// altera el estado del editor.
     pub(crate) fn save_settings(&self) {
-        let _ = crate::settings::save(&self.editor_settings());
+        crate::settings::save_from(self);
     }
 
     pub(crate) fn undo(&mut self) {
@@ -2795,7 +2754,8 @@ mod tests {
         app.shading_mode = crate::view3d::ShadingMode::Lit;
         app.asset_view = AssetView::Grid;
 
-        let restored = crate::settings::decode(&crate::settings::encode(&app.editor_settings()));
+        let restored =
+            crate::settings::decode(&crate::settings::encode(&crate::settings::snapshot(&app)));
 
         assert_eq!(restored.shading_mode, crate::view3d::ShadingMode::Lit);
         assert_eq!(restored.asset_view, AssetView::Grid);
@@ -3938,7 +3898,7 @@ mod tests {
         app.show_environment = false;
         app.show_ui_editor = true;
 
-        let settings = app.editor_settings();
+        let settings = crate::settings::snapshot(&app);
         assert_eq!(settings.view_mode, ViewMode::TwoD);
         assert_eq!(settings.camera, app.camera3d);
         assert_eq!(settings.hierarchy_width, 250.0);
@@ -3983,11 +3943,11 @@ mod tests {
             app.persisted_windows,
             [false, false, false, true, false, false]
         );
-        assert!(app.editor_settings().show_timeline);
+        assert!(crate::settings::snapshot(&app).show_timeline);
         assert!(!app.sync_window_flags());
 
         app.show_timeline = false;
         assert!(app.sync_window_flags());
-        assert!(!app.editor_settings().show_timeline);
+        assert!(!crate::settings::snapshot(&app).show_timeline);
     }
 }

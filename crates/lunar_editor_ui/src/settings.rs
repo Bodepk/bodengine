@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use crate::app::EditorApp;
 use crate::assets::AssetView;
 use crate::config::config_dir;
 use crate::layout;
@@ -326,9 +327,100 @@ pub(crate) fn save(settings: &EditorSettings) -> std::io::Result<()> {
     std::fs::write(path, encode(settings))
 }
 
+/// Proyección de las preferencias persistidas desde el estado de la GUI (E79).
+#[must_use]
+pub(crate) fn snapshot(app: &EditorApp) -> EditorSettings {
+    EditorSettings {
+        assets_root: app.assets_root_text.clone(),
+        center: app.view_center,
+        zoom: app.zoom,
+        show_grid: app.show_grid,
+        show_grid3d: app.show_grid3d,
+        show_colliders: app.show_colliders,
+        snap: app.snap,
+        transform_space: app.transform_space,
+        shading_mode: app.shading_mode,
+        asset_view: app.asset_view,
+        hierarchy_width: app.hierarchy_width,
+        assets_width: app.assets_width,
+        inspector_width: app.inspector_width,
+        console_height: app.console_height,
+        view_mode: app.view_mode,
+        camera: app.camera3d,
+        show_log: app.show_log,
+        show_history: app.show_history,
+        show_validation: app.show_validation,
+        show_timeline: app.show_timeline,
+        show_environment: app.show_environment,
+        show_ui_editor: app.show_ui_editor,
+        preview_path: app.preview_path_text.clone(),
+    }
+}
+
+/// Acota los tamaños leídos de `egui` y devuelve si alguno cambió (E79).
+pub(crate) fn sync_panel_sizes(
+    app: &mut EditorApp,
+    hierarchy: f32,
+    assets: f32,
+    inspector: f32,
+    console: f32,
+) -> bool {
+    let hierarchy = layout::hierarchy_width(hierarchy);
+    let assets = layout::assets_width(assets);
+    let inspector = layout::inspector_width(inspector);
+    let console = layout::console_height(console);
+    let changed = app.hierarchy_width != hierarchy
+        || app.assets_width != assets
+        || app.inspector_width != inspector
+        || app.console_height != console;
+    app.hierarchy_width = hierarchy;
+    app.assets_width = assets;
+    app.inspector_width = inspector;
+    app.console_height = console;
+    changed
+}
+
+/// Persiste las preferencias actuales sin alterar el estado del editor (E79).
+pub(crate) fn save_from(app: &EditorApp) {
+    let _ = save(&snapshot(app));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_projects_the_visible_editor_state() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.assets_root_text = "assets/lighting_test".to_owned();
+        app.hierarchy_width = 210.0;
+        app.preview_path_text = "demo.preview.txt".to_owned();
+
+        let settings = snapshot(&app);
+        assert_eq!(settings.assets_root, "assets/lighting_test");
+        assert_eq!(settings.hierarchy_width, 210.0);
+        assert_eq!(settings.preview_path, "demo.preview.txt");
+        assert_eq!(settings.view_mode, app.view_mode);
+        assert_eq!(settings.show_grid, app.show_grid);
+    }
+
+    #[test]
+    fn panel_sizes_are_clamped_and_report_changes() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+
+        assert!(sync_panel_sizes(
+            &mut app, -1000.0, 10000.0, -1000.0, 10000.0
+        ));
+        assert_eq!(app.hierarchy_width, layout::HIERARCHY_RANGE.0);
+        assert_eq!(app.assets_width, layout::ASSETS_RANGE.1);
+        assert_eq!(app.inspector_width, layout::INSPECTOR_RANGE.0);
+        assert_eq!(app.console_height, layout::CONSOLE_RANGE.1);
+        assert!(!sync_panel_sizes(
+            &mut app, -1000.0, 10000.0, -1000.0, 10000.0
+        ));
+    }
 
     #[test]
     fn defaults_survive_a_round_trip() {
