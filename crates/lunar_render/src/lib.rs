@@ -7,6 +7,8 @@
 mod mesh;
 mod viewport;
 
+#[cfg(feature = "mesh3d")]
+pub use mesh::{MeshDrawSnapshot, MeshFrameSnapshot, mesh_frame_snapshot};
 pub use viewport::{InvalidViewport, Viewport, ViewportState};
 
 use std::borrow::Cow;
@@ -308,21 +310,39 @@ fn validate_sprite_request(
     Ok(())
 }
 
+/// Opciones de selección de adapter al crear un renderer (ADR-097).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdapterOptions {
+    /// Permite elegir un adapter de software cuando no hay hardware disponible.
+    pub force_fallback_adapter: bool,
+}
+
 impl<'surface> Renderer<'surface> {
-    /// Inicializa adapter, dispositivo y surface.
-    ///
-    /// `viewport == None` es válido: la ventana puede nacer minimizada. En ese
-    /// caso se configura un tamaño 1×1 y los frames se omiten hasta que llegue
-    /// un tamaño válido.
+    /// Inicializa adapter, dispositivo y surface con las opciones por defecto.
     pub fn new_blocking(
         instance: &Instance,
         surface: Surface<'surface>,
         viewport: Option<Viewport>,
     ) -> Result<Self, RenderError> {
+        Self::new_blocking_with_options(instance, surface, viewport, AdapterOptions::default())
+    }
+
+    /// Inicializa adapter, dispositivo y surface con opciones explícitas.
+    ///
+    /// `viewport == None` es válido: la ventana puede nacer minimizada. En ese
+    /// caso se configura un tamaño 1×1 y los frames se omiten hasta que llegue
+    /// un tamaño válido.
+    pub fn new_blocking_with_options(
+        instance: &Instance,
+        surface: Surface<'surface>,
+        viewport: Option<Viewport>,
+        options: AdapterOptions,
+    ) -> Result<Self, RenderError> {
         let adapter: Adapter = block_on(
             instance,
             instance.request_adapter(&RequestAdapterOptions {
                 compatible_surface: Some(&surface),
+                force_fallback_adapter: options.force_fallback_adapter,
                 ..RequestAdapterOptions::default()
             }),
         )
@@ -1003,6 +1023,11 @@ fn push_sprite_vertex(bytes: &mut Vec<u8>, position: [f32; 2], uv: [f32; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_options_default_to_hardware_selection() {
+        assert!(!AdapterOptions::default().force_fallback_adapter);
+    }
 
     fn layout() -> SpriteLayout {
         SpriteLayout {

@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 #[cfg(feature = "render")]
-use lunar_render::{RenderError, RenderOutcome, Renderer, Viewport};
+use lunar_render::{AdapterOptions, RenderError, RenderOutcome, Renderer, Viewport};
 #[cfg(feature = "render")]
 use wgpu::rwh::{HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle as RawWindowHandle};
 
@@ -131,6 +131,26 @@ impl HasDisplayHandle for NativeWindowHandle {
     }
 }
 
+/// Interpreta de forma pura el interruptor de adaptador de fallback (ADR-097).
+#[cfg(feature = "render")]
+fn force_fallback_from_env(raw: Option<&str>) -> bool {
+    raw.is_some_and(|value| {
+        let value = value.trim();
+        value.eq_ignore_ascii_case("1")
+            || value.eq_ignore_ascii_case("true")
+            || value.eq_ignore_ascii_case("yes")
+    })
+}
+
+/// Opciones de adapter derivadas del entorno del proceso.
+#[cfg(feature = "render")]
+fn adapter_options() -> AdapterOptions {
+    let raw = std::env::var("RMOTOR_FORCE_FALLBACK_ADAPTER").ok();
+    AdapterOptions {
+        force_fallback_adapter: force_fallback_from_env(raw.as_deref()),
+    }
+}
+
 /// Crea la surface a partir de la ventana y delega el estado GPU a `lunar_render`.
 #[cfg(feature = "render")]
 fn create_renderer(
@@ -142,7 +162,8 @@ fn create_renderer(
         .map_err(|error| error.to_string())?;
     let size = window.inner_size();
     let viewport = Viewport::new(size.width, size.height).ok();
-    Renderer::new_blocking(instance, surface, viewport).map_err(|error| error.to_string())
+    Renderer::new_blocking_with_options(instance, surface, viewport, adapter_options())
+        .map_err(|error| error.to_string())
 }
 
 /// Reenvía resize a la aplicación sin validar el tamaño: `0×0` es un evento
@@ -219,7 +240,12 @@ impl<A: PlatformApp> WinitHost<'_, A> {
                     eprintln!("no se pudo reconfigurar la surface: {error}");
                 }
             }
-            None => match Renderer::new_blocking(&instance, surface, viewport) {
+            None => match Renderer::new_blocking_with_options(
+                &instance,
+                surface,
+                viewport,
+                adapter_options(),
+            ) {
                 Ok(renderer) => self.renderer = Some(renderer),
                 Err(error) => eprintln!("no se pudo recrear el render: {error}"),
             },
@@ -461,6 +487,17 @@ mod tests {
         let config = WindowConfig::new("smoke", 800, 600);
         assert_eq!(config.title, "smoke");
         assert_eq!((config.width, config.height), (800, 600));
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn fallback_adapter_switch_accepts_only_explicit_true_values() {
+        assert!(force_fallback_from_env(Some("1")));
+        assert!(force_fallback_from_env(Some(" TRUE ")));
+        assert!(force_fallback_from_env(Some("yes")));
+        assert!(!force_fallback_from_env(None));
+        assert!(!force_fallback_from_env(Some("0")));
+        assert!(!force_fallback_from_env(Some("auto")));
     }
 
     #[test]

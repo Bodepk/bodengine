@@ -79,6 +79,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - ADR-096: decide el pase GPU de mallas con profundidad en `lunar_render` y su conexión desde `lunar_bridge`, sin cambiar la ABI `0.2.0` ni introducir `wgpu` en `editor_ui`.
 - E84 y ADR-096: `lunar_render` añade la feature opcional `mesh3d` con pase de mallas, profundidad `Depth32Float` e iluminación Lambert fija; `lunar_bridge` entrega las órdenes validadas en `flush_render` y se cierra H28 sin tocar la ABI ni el editor.
 - ADR-097: decide la preparación headless de la verificación GPU (validación WGSL con `naga`, opción de adaptador fallback e instantánea CPU del frame de mallas) sin ejecutar GPU en CI.
+- E85 y ADR-097: `mesh.wgsl` se valida en tests puros, `lunar_platform` lee `RMOTOR_FORCE_FALLBACK_ADAPTER` para seleccionar un adapter software y `lunar_render` expone `MeshFrameSnapshot`; H29 queda cerrado sin tocar la ABI ni `editor_ui`.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.

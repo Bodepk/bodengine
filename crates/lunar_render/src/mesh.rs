@@ -29,6 +29,48 @@ const MESH_UNIFORM_BYTES: u64 = 144;
 /// Capacidad inicial del buffer de uniforms, en órdenes.
 const MESH_INITIAL_DRAWS: usize = 64;
 
+/// Una orden del frame ya resuelta, sin tocar la GPU (ADR-097).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshDrawSnapshot {
+    /// Handle opaco de la malla.
+    pub mesh: u64,
+    /// Matriz modelo de la orden.
+    pub model: [f32; 16],
+    /// Color final tras modular la malla y la orden.
+    pub color: [f32; 4],
+    /// Slot del buffer de uniforms que ocuparía la orden.
+    pub slot: usize,
+}
+
+/// Instantánea CPU de lo que el pase 3D enviaría a la GPU (ADR-097).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshFrameSnapshot {
+    /// Matriz vista×proyección del frame.
+    pub view_projection: [f32; 16],
+    /// Órdenes en el orden en que fueron enviadas.
+    pub draws: Vec<MeshDrawSnapshot>,
+}
+
+/// Resuelve colores y slots de un frame sin crear dispositivo ni surface.
+#[must_use]
+pub fn mesh_frame_snapshot(source: &Renderer3D) -> Option<MeshFrameSnapshot> {
+    let mut draws = Vec::with_capacity(source.draws().len());
+    for draw in source.draws() {
+        let data = source.mesh_data(MeshId::from_u64(draw.mesh))?;
+        let slot = draws.len();
+        draws.push(MeshDrawSnapshot {
+            mesh: draw.mesh,
+            model: draw.model,
+            color: combined_color(data.color, draw.color),
+            slot,
+        });
+    }
+    Some(MeshFrameSnapshot {
+        view_projection: source.view_projection(),
+        draws,
+    })
+}
+
 /// Una malla ya subida a GPU, identificada por el handle opaco de `render3d`.
 struct UploadedMesh {
     vertex: Buffer,
@@ -218,9 +260,11 @@ impl MeshPass {
                 .or_insert_with(|| upload_mesh(device, queue, key, data));
         }
 
-        let required = source.draws().len();
-        if required > self.capacity {
-            let capacity = required.max(self.capacity.saturating_mul(2));
+        let Some(frame) = mesh_frame_snapshot(source) else {
+            return false;
+        };
+        if frame.draws.len() > self.capacity {
+            let capacity = frame.draws.len().max(self.capacity.saturating_mul(2));
             let (uniform, bind_group) = create_uniform(device, &self.layout, self.stride, capacity);
             self.uniform = uniform;
             self.bind_group = bind_group;
@@ -228,19 +272,14 @@ impl MeshPass {
         }
 
         let mut bytes = vec![0_u8; self.stride as usize * self.capacity];
-        let view_projection = source.view_projection();
         self.slots.clear();
-        for draw in source.draws() {
-            let Some(data) = source.mesh_data(MeshId::from_u64(draw.mesh)) else {
-                return false;
-            };
-            let offset = (self.slots.len() as u64) * self.stride;
-            let color = combined_color(data.color, draw.color);
+        for draw in &frame.draws {
+            let offset = (draw.slot as u64) * self.stride;
             pack_uniform(
                 &mut bytes[offset as usize..],
-                &view_projection,
+                &frame.view_projection,
                 &draw.model,
-                color,
+                draw.color,
             );
             self.slots.push(MeshSlot {
                 mesh: draw.mesh,
@@ -383,5 +422,63 @@ mod tests {
                 .iter()
                 .all(|byte| *byte == 0)
         );
+    }
+
+    #[test]
+    fn mesh_shader_validates_without_a_device() {
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("mesh.wgsl"))
+            .expect("el WGSL debe parsearse");
+        wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("el WGSL debe validarse");
+    }
+
+    #[test]
+    fn frame_snapshot_resolves_draw_data_without_gpu() {
+        use lunar_render3d::MeshDraw;
+
+        let vertices = [
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+        ];
+        let indices = vec![0, 1, 2];
+        let mut source = Renderer3D::new();
+        let mesh = source
+            .define_mesh(&vertices, &indices, [0.5, 1.0, 1.0, 1.0])
+            .expect("malla válida");
+        assert!(source.set_camera(
+            [0.0, 0.0, 3.0],
+            [0.0; 3],
+            [0.0, 1.0, 0.0],
+            1.0,
+            1.0,
+            0.1,
+            10.0
+        ));
+        let mut model = [0.0; 16];
+        model[0] = 1.0;
+        model[5] = 1.0;
+        model[10] = 1.0;
+        model[15] = 1.0;
+        assert!(source.submit(&[MeshDraw {
+            mesh: mesh.get(),
+            model,
+            color: [0.5, 0.5, 1.0, 1.0],
+        }]));
+
+        let frame = mesh_frame_snapshot(&source).expect("instantánea del frame");
+        assert_eq!(frame.view_projection, source.view_projection());
+        assert_eq!(frame.draws.len(), 1);
+        let draw = frame.draws[0];
+        assert_eq!(draw.mesh, mesh.get());
+        assert_eq!(draw.model, model);
+        assert_eq!(draw.color, [0.25, 0.5, 1.0, 1.0]);
+        assert_eq!(draw.slot, 0);
+
+        assert!(source.remove_mesh(mesh));
+        assert_eq!(mesh_frame_snapshot(&source), None);
     }
 }

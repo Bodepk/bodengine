@@ -6,7 +6,7 @@
 
 ## Contexto
 
-H28 entregó el pase de mallas con profundidad, pero el entorno actual no permite comprobar el resultado en pantalla. Tres riesgos quedan sin cubrir y **no necesitan GPU** para Detectarse:
+H28 entregó el pase de mallas con profundidad, pero el entorno actual no permite comprobar el resultado en pantalla. Tres riesgos quedan sin cubrir y **no necesitan GPU** para detectarse:
 
 1. El shader `mesh.wgsl` solo se compila cuando se crea un dispositivo; un error WGSL aparecería tarde.
 2. `Renderer::new_blocking` usa `RequestAdapterOptions::default()`, así que un adaptador software de fallback no se elige de forma explícita.
