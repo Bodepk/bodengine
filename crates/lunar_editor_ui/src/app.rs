@@ -12,8 +12,7 @@ use crate::canvas::{CanvasDrag, canvas_ui};
 use crate::environment::Environment;
 use crate::file_picker::{FilePicker, PickerMode, absolute_dir, parent_dir};
 use crate::helpers::{
-    audio_component, collider2_component, collider3_component, hierarchy_ids, image_component,
-    next_entity_id, range_ids, toggle_selection, union_selection,
+    audio_component, collider2_component, collider3_component, image_component, next_entity_id,
 };
 use crate::import_options::{ImportOptions, ReimportWatcher};
 use crate::layout;
@@ -75,7 +74,7 @@ pub(crate) struct EditorApp {
     pub(crate) selection_anchor: Option<u64>,
     /// Portapapeles en memoria (E13): no se guarda en la escena y sobrevive a
     /// abrir otra o crear una nueva.
-    clipboard: Vec<SceneEntity>,
+    pub(crate) clipboard: Vec<SceneEntity>,
     /// Nombre introducido para guardar la selección como plantilla (E15).
     pub(crate) prefab_name_buffer: String,
     /// Copias a crear desde el menú «+ Crear» (E15), acotadas en la GUI.
@@ -935,33 +934,13 @@ impl EditorApp {
     /// Selección compartida por jerarquía, lienzo 2D y vista 3D (E12): el clic
     /// normal reemplaza, Ctrl alterna y Shift amplía el rango desde el ancla.
     pub(crate) fn select_clicked(&mut self, id: u64, ctrl: bool, shift: bool) {
-        if shift {
-            let range = self
-                .selection_anchor
-                .and_then(|anchor| {
-                    let ordered = hierarchy_ids(self.document.scene());
-                    let range = range_ids(&ordered, anchor, id);
-                    (!range.is_empty()).then_some(range)
-                })
-                .unwrap_or_else(|| vec![id]);
-            let next = union_selection(self.document.selection(), &range);
-            self.document.select(&next);
-            return;
-        }
-        if ctrl {
-            let next = toggle_selection(self.document.selection(), id, true);
-            self.document.select(&next);
-        } else {
-            self.document.select(&[id]);
-        }
-        self.selection_anchor = Some(id);
+        crate::commands::select_clicked(self, id, ctrl, shift);
     }
 
     /// Limpia la selección y su ancla para que un Shift posterior no herede un
     /// rango de otra escena.
     pub(crate) fn clear_selection(&mut self) {
-        self.document.select(&[]);
-        self.selection_anchor = None;
+        crate::commands::clear_selection(self);
     }
 
     /// Refleja los tamaños leídos de los paneles de `egui`, acotándolos con
@@ -1363,86 +1342,27 @@ impl EditorApp {
     }
 
     pub(crate) fn delete_selected(&mut self) {
-        if !self.ensure_editable() {
-            return;
-        }
-        let ids = self.document.selection().to_vec();
-        if !ids.is_empty() {
-            self.apply(EditorCommand::DeleteEntities { ids });
-        }
+        crate::commands::delete_selected(self);
     }
 
     /// Duplica toda la selección en un único comando atómico (E13).
     pub(crate) fn duplicate_selected(&mut self) {
-        if !self.ensure_editable() {
-            return;
-        }
-        let ids = self.document.selection().to_vec();
-        if ids.is_empty() {
-            self.set_status("Selecciona una entidad para duplicar");
-            return;
-        }
-        let copies = crate::helpers::duplicate_pairs(self.document.scene(), &ids);
-        let count = copies.len();
-        let history = self.document.undo_len();
-        self.apply(EditorCommand::DuplicateEntities {
-            copies,
-            suffix: " copia".to_owned(),
-        });
-        if self.document.undo_len() > history {
-            self.set_status(format!("Duplicadas {count} entidad(es)"));
-        }
+        crate::commands::duplicate_selected(self);
     }
 
     /// Copia la selección al portapapeles sin tocar el documento ni el historial.
     pub(crate) fn copy_selected(&mut self) {
-        if !self.ensure_editable() {
-            return;
-        }
-        let ids = self.document.selection().to_vec();
-        if ids.is_empty() {
-            self.set_status("Selecciona una entidad para copiar");
-            return;
-        }
-        self.clipboard = crate::helpers::selection_entities(self.document.scene(), &ids);
-        self.set_status(format!("Copiadas {} entidad(es)", self.clipboard.len()));
+        crate::commands::copy_selected(self);
     }
 
     /// Copia y borra en un solo paso de undo (E13).
     pub(crate) fn cut_selected(&mut self) {
-        if !self.ensure_editable() {
-            return;
-        }
-        let ids = self.document.selection().to_vec();
-        if ids.is_empty() {
-            self.set_status("Selecciona una entidad para cortar");
-            return;
-        }
-        self.clipboard = crate::helpers::selection_entities(self.document.scene(), &ids);
-        let count = self.clipboard.len();
-        let history = self.document.undo_len();
-        self.apply(EditorCommand::DeleteEntities { ids });
-        if self.document.undo_len() > history {
-            self.set_status(format!("Cortadas {count} entidad(es)"));
-        }
+        crate::commands::cut_selected(self);
     }
 
     /// Pega el portapapeles con ids nuevos en un solo paso de undo (E13).
     pub(crate) fn paste_clipboard(&mut self) {
-        if !self.ensure_editable() {
-            return;
-        }
-        if self.clipboard.is_empty() {
-            self.set_status("Portapapeles vacío");
-            return;
-        }
-        let entities = crate::helpers::remap_for_paste(&self.clipboard, self.document.scene());
-        let count = entities.len();
-        let history = self.document.undo_len();
-        self.apply(EditorCommand::PasteEntities { entities });
-        if self.document.undo_len() > history {
-            self.set_status(format!("Pegadas {count} entidad(es)"));
-        }
+        crate::commands::paste_clipboard(self);
     }
 
     /// Guarda la selección actual como plantilla en un solo paso de undo (E15).
@@ -1578,7 +1498,7 @@ impl EditorApp {
     }
 
     pub(crate) fn has_clipboard(&self) -> bool {
-        !self.clipboard.is_empty()
+        crate::commands::has_clipboard(self)
     }
 
     /// Lee los `.meta` existentes sin crear ficheros; se usa al abrir y guardar.

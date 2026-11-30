@@ -10,6 +10,7 @@ mod assets;
 mod audit;
 mod canvas;
 mod colliders;
+mod commands;
 mod components;
 mod config;
 mod console;
