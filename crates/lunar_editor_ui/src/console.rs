@@ -4,8 +4,6 @@
 //! `EditorApp::apply`, de modo que todas las mutaciones siguen siendo
 //! validadas y deshacibles por `lunar_editor`.
 
-use std::path::PathBuf;
-
 use lunar_editor::EditorCommand;
 use lunar_scenes::Component;
 
@@ -403,37 +401,12 @@ fn preview_status(app: &EditorApp) -> String {
 }
 
 fn preview_validate(app: &mut EditorApp, path: Option<&str>) -> CommandOutcome {
-    let path = path.map_or_else(|| PathBuf::from(&app.preview_path_text), PathBuf::from);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) => {
-            let message = format!("No se pudo leer {}: {error}", path.display());
-            app.set_preview_issues(vec![crate::validation::Issue::error(
-                crate::validation::IssueCategory::Preview,
-                None,
-                message.clone(),
-            )]);
-            return CommandOutcome::error(message);
-        }
-    };
-    let (frames, errors) = crate::preview_io::parse(&text);
-    let issues = crate::preview_io::issues(&path, &errors, frames.is_empty());
-    let count = issues.len();
-    let detail = issues
-        .iter()
-        .take(3)
-        .map(|issue| issue.message.clone())
-        .collect::<Vec<_>>()
-        .join(" · ");
-    app.set_preview_issues(issues);
-    if count == 0 {
-        CommandOutcome::info(format!(
-            "Replay válido: {} frame(s) en {}",
-            frames.len(),
-            path.display()
-        ))
-    } else {
-        CommandOutcome::error(format!("Replay inválido ({count}): {detail}"))
+    if let Some(path) = path {
+        app.preview_path_text = path.to_owned();
+    }
+    match app.validate_preview_replay() {
+        Ok(message) => CommandOutcome::info(message),
+        Err(error) => CommandOutcome::error(error),
     }
 }
 

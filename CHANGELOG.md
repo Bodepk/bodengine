@@ -57,6 +57,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - E62 del editor y ADR-071: comandos de consola `preview status|record|replay|validate|stop` y categoría `Preview` en la validación; cierre de la Fase 5 del editor.
 - E63 del editor y ADR-073: `preview export` y `EditorApp::export_preview_replay()` reutilizan la exportación del botón con nombre único y sin mutar el documento.
 - E64 del editor y ADR-074: crear, abrir o cargar otra escena descarta la sesión de Play, la huella, las incidencias `Preview` y la ruta de replay.
+- E65 del editor y ADR-075: atajos `Ctrl+Mayús+E/R/V` para exportar, reproducir y validar el replay desde el teclado.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.

@@ -20,6 +20,12 @@ pub(crate) struct ShortcutKeys {
     pub(crate) toggle_space: bool,
     pub(crate) toggle_play: bool,
     pub(crate) stop_play: bool,
+    /// `Ctrl+Mayús+E`: exportar el replay activo (E65).
+    pub(crate) export_preview: bool,
+    /// `Ctrl+Mayús+R`: reproducir el replay configurado (E65).
+    pub(crate) replay_preview: bool,
+    /// `Ctrl+Mayús+V`: validar el replay configurado (E65).
+    pub(crate) validate_preview: bool,
 }
 
 /// Acciones resultantes de resolver un atajo.
@@ -41,6 +47,9 @@ pub(crate) struct ShortcutActions {
     pub(crate) toggle_space: bool,
     pub(crate) toggle_play: bool,
     pub(crate) stop_play: bool,
+    pub(crate) export_preview: bool,
+    pub(crate) replay_preview: bool,
+    pub(crate) validate_preview: bool,
 }
 
 /// Resuelve las acciones. `Ctrl+Shift+S` guarda como y no sobrescribe la escena
@@ -48,7 +57,8 @@ pub(crate) struct ShortcutActions {
 /// herramienta solo sin modificadores, para no pisar los atajos con `Ctrl`.
 /// Copiar, cortar y pegar exigen `Ctrl` y descartan `Shift` para no interferir
 /// con los atajos de formato del sistema (E13). `Q` alterna el espacio del
-/// gizmo solo sin modificadores (E14).
+/// gizmo solo sin modificadores (E14). `Ctrl+Mayús+E/R/V` exportan, reproducen
+/// y validan el replay sin colisionar con guardar como, rehacer ni pegar (E65).
 #[must_use]
 pub(crate) fn resolve(keys: ShortcutKeys) -> ShortcutActions {
     let ShortcutKeys {
@@ -69,6 +79,9 @@ pub(crate) fn resolve(keys: ShortcutKeys) -> ShortcutActions {
         toggle_space,
         toggle_play,
         stop_play,
+        export_preview,
+        replay_preview,
+        validate_preview,
     } = keys;
     let plain = !command && !shift;
     ShortcutActions {
@@ -88,12 +101,51 @@ pub(crate) fn resolve(keys: ShortcutKeys) -> ShortcutActions {
         toggle_space: plain && toggle_space,
         toggle_play: plain && toggle_play,
         stop_play: plain && stop_play,
+        export_preview: command && shift && export_preview,
+        replay_preview: command && shift && replay_preview,
+        validate_preview: command && shift && validate_preview,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_shortcuts_require_command_and_shift() {
+        let keys = ShortcutKeys {
+            command: true,
+            shift: true,
+            export_preview: true,
+            replay_preview: true,
+            validate_preview: true,
+            save: true,
+            paste: true,
+            ..Default::default()
+        };
+        let actions = resolve(keys);
+        assert!(actions.export_preview);
+        assert!(actions.replay_preview);
+        assert!(actions.validate_preview);
+        assert!(!actions.save);
+        assert!(!actions.paste);
+
+        let plain = ShortcutKeys {
+            export_preview: true,
+            replay_preview: true,
+            validate_preview: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve(plain), ShortcutActions::default());
+        let command_only = ShortcutKeys {
+            command: true,
+            export_preview: true,
+            replay_preview: true,
+            validate_preview: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve(command_only), ShortcutActions::default());
+    }
 
     #[test]
     fn save_and_save_as_are_exclusive() {

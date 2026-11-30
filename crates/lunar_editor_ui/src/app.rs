@@ -1900,6 +1900,32 @@ impl EditorApp {
         }
     }
 
+    /// Valida el replay configurado y publica sus incidencias (E65).
+    pub(crate) fn validate_preview_replay(&mut self) -> Result<String, String> {
+        let path = PathBuf::from(&self.preview_path_text);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("No se pudo leer {}: {error}", path.display()))?;
+        let (frames, errors) = crate::preview_io::parse(&text);
+        let issues = crate::preview_io::issues(&path, &errors, frames.is_empty());
+        let count = issues.len();
+        let detail = issues
+            .iter()
+            .take(3)
+            .map(|issue| issue.message.clone())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        self.set_preview_issues(issues);
+        if count == 0 {
+            Ok(format!(
+                "Replay válido: {} frame(s) en {}",
+                frames.len(),
+                path.display()
+            ))
+        } else {
+            Err(format!("Replay inválido ({count}): {detail}"))
+        }
+    }
+
     /// Importa un replay escrito por E60 y lo reproduce desde la escena actual.
     pub(crate) fn import_preview_replay(&mut self) {
         match self.load_preview_replay(None) {
@@ -2143,6 +2169,9 @@ impl EditorApp {
             toggle_space: input.key_pressed(egui::Key::Q),
             toggle_play: input.key_pressed(egui::Key::Space),
             stop_play: input.key_pressed(egui::Key::Escape),
+            export_preview: input.key_pressed(egui::Key::E),
+            replay_preview: input.key_pressed(egui::Key::R),
+            validate_preview: input.key_pressed(egui::Key::V),
         });
         let actions = crate::shortcuts::resolve(keys);
 
@@ -2154,6 +2183,23 @@ impl EditorApp {
         }
         if actions.stop_play {
             self.stop_play();
+        }
+        // Estos atajos funcionan también durante el Play: exportar exige una
+        // sesión grabando y validar no depende del estado del documento (E65).
+        if actions.export_preview {
+            let _ = self.export_preview_replay();
+        }
+        if actions.replay_preview {
+            match self.load_preview_replay(None) {
+                Ok(message) => self.set_status(message),
+                Err(error) => self.set_status_level(crate::status::Level::Error, error),
+            }
+        }
+        if actions.validate_preview {
+            match self.validate_preview_replay() {
+                Ok(message) => self.set_status(message),
+                Err(error) => self.set_status_level(crate::status::Level::Error, error),
+            }
         }
         if self.play_state != PlayState::Stopped {
             return;
