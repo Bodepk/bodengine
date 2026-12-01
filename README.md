@@ -204,7 +204,7 @@ Los diagnósticos (ADR-028) añaden `FrameMetricsCpp` con coste de CPU/render y 
 | H27 | Partición de `app.rs`: E78/E79/E80/E81/E82/E83 completados (ADR-090/091/092/093/094/095) | ✅ |
 | H28 | Presentación GPU de mallas 3D en el bucle C++: E84 completado (ADR-096) | ✅ |
 | H29 | Preparación headless de la verificación GPU: E85 completado (ADR-097) | ✅ |
-| H30 | Fase 9: partición de `app.rs` en `draw.rs` y `scene_io.rs` (E86–E88, ADR-098) | ⏳ |
+| H30 | Fase 9: partición de `app.rs` en `draw.rs` y `scene_io.rs` (E86–E88, ADR-098) | ✅ |
 | H31 | Fase 9: persistencia de la sesión del editor (E89, ADR-099) | ⏳ |
 | H32 | Fase 9: paridad de comandos de la consola (E90, ADR-100) | ⏳ |
 | H33 | Fase 9: edición de `SpriteMeta` desde la timeline (E91, ADR-101) | ⏳ |

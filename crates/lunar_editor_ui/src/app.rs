@@ -2,20 +2,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use egui::{Context, Ui};
+use egui::Context;
 use lunar_editor::preview::{PreviewInput, PreviewSession};
 use lunar_editor::{EditorCommand, EditorDocument, EditorError};
 use lunar_scenes::{Component, SceneEntity, SceneError, Transform, normalize_asset_path};
 
-use crate::assets::{AssetKind, AssetLibrary, AssetView, assets_ui};
-use crate::canvas::{CanvasDrag, canvas_ui};
+use crate::assets::{AssetKind, AssetLibrary, AssetView};
+use crate::canvas::CanvasDrag;
 use crate::environment::Environment;
-use crate::file_picker::{FilePicker, PickerMode, absolute_dir, parent_dir};
+use crate::file_picker::FilePicker;
 use crate::helpers::{
     audio_component, collider2_component, collider3_component, image_component, next_entity_id,
 };
 use crate::import_options::{ImportOptions, ReimportWatcher};
-use crate::layout;
 use crate::lights::{Light, LightMap, MAP_FILE as LIGHT_MAP_FILE};
 use crate::materials::{MAP_FILE as MATERIAL_MAP_FILE, Material, MaterialLibrary, MaterialMap};
 use crate::play::{PlayState, PreviewVerification};
@@ -24,7 +23,6 @@ use crate::status::{ConsoleFilter, LogEntry};
 use crate::tools::{EntityTemplate, TransformMode, TransformSpace};
 use crate::ui::UiDocument;
 use crate::view3d::{Camera3D, Drag3D, ViewMode};
-use crate::{hierarchy, inspector};
 
 /// Acción que espera a resolver el aviso de cambios sin guardar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +50,7 @@ pub(crate) struct ComponentEdit {
 
 /// Estado completo de los sidecars de material en un punto del historial (E47).
 #[derive(Debug, Clone, PartialEq)]
-struct MaterialSnapshot {
+pub(crate) struct MaterialSnapshot {
     library: MaterialLibrary,
     map: MaterialMap,
 }
@@ -79,10 +77,10 @@ pub(crate) struct EditorApp {
     pub(crate) prefab_name_buffer: String,
     /// Copias a crear desde el menú «+ Crear» (E15), acotadas en la GUI.
     pub(crate) prefab_instance_count: usize,
-    synced_selection: Vec<u64>,
-    synced_revision: u64,
-    revision: u64,
-    status: String,
+    pub(crate) synced_selection: Vec<u64>,
+    pub(crate) synced_revision: u64,
+    pub(crate) revision: u64,
+    pub(crate) status: String,
     pub(crate) status_log: Vec<LogEntry>,
     pub(crate) console_filter: ConsoleFilter,
     pub(crate) console_search: String,
@@ -124,17 +122,17 @@ pub(crate) struct EditorApp {
     pub(crate) reimport: ReimportWatcher,
     /// Enlaces declarativos del fichero lateral `scripts.map.txt` (E20).
     pub(crate) script_map: crate::scripts::ScriptMap,
-    script_undo: Vec<crate::scripts::ScriptMap>,
-    script_redo: Vec<crate::scripts::ScriptMap>,
-    script_map_stamp: u64,
-    script_diag_stamp: u64,
+    pub(crate) script_undo: Vec<crate::scripts::ScriptMap>,
+    pub(crate) script_redo: Vec<crate::scripts::ScriptMap>,
+    pub(crate) script_map_stamp: u64,
+    pub(crate) script_diag_stamp: u64,
     script_last_poll: u64,
     /// Materiales editor-owned y su asignación por entidad (E47, ADR-047).
     pub(crate) material_library: MaterialLibrary,
     pub(crate) material_map: MaterialMap,
-    material_undo: Vec<MaterialSnapshot>,
-    material_redo: Vec<MaterialSnapshot>,
-    material_map_stamp: u64,
+    pub(crate) material_undo: Vec<MaterialSnapshot>,
+    pub(crate) material_redo: Vec<MaterialSnapshot>,
+    pub(crate) material_map_stamp: u64,
     pub(crate) material_name_buffer: String,
     /// Luces editor-owned por entidad y su historial paralelo (E49, ADR-050).
     pub(crate) light_map: LightMap,
@@ -148,9 +146,9 @@ pub(crate) struct EditorApp {
     environment_stamp: u64,
     /// Documento de UI del juego y su historial paralelo (E56, ADR-064).
     pub(crate) ui_document: UiDocument,
-    ui_undo: Vec<UiDocument>,
-    ui_redo: Vec<UiDocument>,
-    ui_map_stamp: u64,
+    pub(crate) ui_undo: Vec<UiDocument>,
+    pub(crate) ui_redo: Vec<UiDocument>,
+    pub(crate) ui_map_stamp: u64,
     /// Widget seleccionado en la ventana de UI; no se persiste.
     pub(crate) ui_selected_guid: Option<String>,
     /// Ventana de entorno; solo se persiste si está abierta (E54).
@@ -381,6 +379,18 @@ impl EditorApp {
         self.load_script_diagnostics();
     }
 
+    /// Escribe el mapa lateral tras un guardado correcto de la escena.
+    pub(crate) fn write_scripts_for(&mut self, path: &Path) -> Result<(), String> {
+        let sidecar = crate::scripts::sidecar_path(path, crate::scripts::MAP_FILE);
+        match crate::scripts::atomic_write(&sidecar, &self.script_map.encode()) {
+            Ok(()) => {
+                self.script_map_stamp = crate::import_options::stamp(&sidecar);
+                Ok(())
+            }
+            Err(error) => Err(format!("No se pudo guardar {}: {error}", sidecar.display())),
+        }
+    }
+
     /// Ruta del fichero lateral de materiales junto a la escena actual.
     pub(crate) fn material_map_path(&self) -> PathBuf {
         crate::scripts::sidecar_path(&self.path, MATERIAL_MAP_FILE)
@@ -404,7 +414,7 @@ impl EditorApp {
         self.material_redo.clear();
     }
 
-    fn write_materials_for(&mut self, path: &Path) -> Result<(), String> {
+    pub(crate) fn write_materials_for(&mut self, path: &Path) -> Result<(), String> {
         let sidecar = crate::scripts::sidecar_path(path, MATERIAL_MAP_FILE);
         match crate::scripts::atomic_write(&sidecar, &self.material_map.encode()) {
             Ok(()) => {
@@ -579,7 +589,7 @@ impl EditorApp {
         self.light_redo.clear();
     }
 
-    fn write_lights_for(&mut self, path: &Path) -> Result<(), String> {
+    pub(crate) fn write_lights_for(&mut self, path: &Path) -> Result<(), String> {
         let sidecar = crate::scripts::sidecar_path(path, LIGHT_MAP_FILE);
         match crate::scripts::atomic_write(&sidecar, &self.light_map.encode()) {
             Ok(()) => {
@@ -640,7 +650,7 @@ impl EditorApp {
         self.environment_redo.clear();
     }
 
-    fn write_environment_for(&mut self, path: &Path) -> Result<(), String> {
+    pub(crate) fn write_environment_for(&mut self, path: &Path) -> Result<(), String> {
         let sidecar = crate::scripts::sidecar_path(path, crate::environment::FILE);
         match crate::scripts::atomic_write(&sidecar, &self.environment.encode()) {
             Ok(()) => {
@@ -695,7 +705,7 @@ impl EditorApp {
         self.ui_redo.clear();
     }
 
-    fn write_ui_for(&mut self, path: &Path) -> Result<(), String> {
+    pub(crate) fn write_ui_for(&mut self, path: &Path) -> Result<(), String> {
         let sidecar = crate::scripts::sidecar_path(path, crate::ui::MAP_FILE);
         match crate::scripts::atomic_write(&sidecar, &self.ui_document.encode()) {
             Ok(()) => {
@@ -777,7 +787,7 @@ impl EditorApp {
     }
 
     /// Descarta la sesión de Play al cambiar de documento (E64).
-    fn discard_preview_for_scene_change(&mut self, path: &Path) {
+    pub(crate) fn discard_preview_for_scene_change(&mut self, path: &Path) {
         self.play_state = PlayState::Stopped;
         self.preview_session = None;
         self.expected_preview_hash = None;
@@ -950,22 +960,6 @@ impl EditorApp {
         crate::settings::sync_panel_sizes(self, hierarchy, assets, inspector, console)
     }
 
-    /// Compara las ventanas auxiliares con la última combinación persistida.
-    /// Detecta tanto cierres dentro de `egui` como aperturas desde botones.
-    fn sync_window_flags(&mut self) -> bool {
-        let current = [
-            self.show_log,
-            self.show_history,
-            self.show_validation,
-            self.show_timeline,
-            self.show_environment,
-            self.show_ui_editor,
-        ];
-        let changed = current != self.persisted_windows;
-        self.persisted_windows = current;
-        changed
-    }
-
     /// Recuerda la ruta de replay elegida y la persiste si cambió (E67).
     pub(crate) fn remember_preview_path(&mut self, path: impl Into<String>) {
         let path = path.into();
@@ -1077,263 +1071,6 @@ impl EditorApp {
         while self.document.redo_len() > target {
             self.redo();
         }
-    }
-
-    pub(crate) fn request_new(&mut self) {
-        if !self.ensure_editable() {
-            return;
-        }
-        if self.document.is_dirty() {
-            self.pending_action = Some(PendingAction::New);
-            self.set_status("Confirma cómo guardar antes de crear una escena nueva");
-        } else {
-            self.new_document();
-        }
-    }
-
-    pub(crate) fn request_open(&mut self) {
-        if !self.ensure_editable() {
-            return;
-        }
-        let path = PathBuf::from(&self.path_text);
-        if self.document.is_dirty() {
-            self.pending_action = Some(PendingAction::Open(path));
-            self.set_status("Confirma cómo guardar antes de abrir otra escena");
-        } else {
-            self.open_path(path);
-        }
-    }
-
-    pub(crate) fn open_path(&mut self, path: PathBuf) {
-        if !self.ensure_editable() {
-            return;
-        }
-        match EditorDocument::load_from_path(&path) {
-            Ok(document) => {
-                self.document = document;
-                self.selection_anchor = None;
-                self.path = path.clone();
-                self.path_text = path.to_string_lossy().into_owned();
-                self.discard_preview_for_scene_change(&path);
-                self.revision += 1;
-                self.load_scripts();
-                self.load_materials();
-                self.load_lights();
-                self.load_environment();
-                self.load_ui();
-                self.refresh_guids();
-                let (rewritten, broken) = self.rewrite_asset_paths();
-                let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
-                self.set_status(format!("Abierta {path:?}{suffix}"));
-                self.remember(path);
-            }
-            Err(error) => self.set_status(format!("No se pudo abrir {path:?}: {error}")),
-        }
-    }
-
-    pub(crate) fn open_recent(&mut self, path: String) {
-        self.path_text = path;
-        self.request_open();
-    }
-
-    pub(crate) fn begin_save_as(&mut self) {
-        if !self.ensure_editable() {
-            return;
-        }
-        self.save_as_buffer = self.path_text.clone();
-        self.save_as_open = true;
-    }
-
-    /// Abre el explorador en la carpeta de la ruta correspondiente.
-    pub(crate) fn begin_picker(&mut self, mode: PickerMode) {
-        let text = match mode {
-            PickerMode::Open => self.path_text.clone(),
-            PickerMode::Save => self.save_as_buffer.clone(),
-            PickerMode::OpenPreview => self.preview_path_text.clone(),
-        };
-        let path = absolute_dir(&PathBuf::from(&text));
-        let directory = parent_dir(&path);
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.picker = Some(FilePicker::new(mode, directory, name));
-    }
-
-    pub(crate) fn commit_save_as(&mut self, path_text: String) {
-        self.save_as_open = false;
-        if self.save_to(PathBuf::from(&path_text)) {
-            self.path_text = path_text;
-        }
-    }
-
-    /// Guarda en la ruta del documento, nunca en la del campo de texto, para
-    /// que «Guardar» no sobrescriba una escena distinta si se editó la ruta.
-    pub(crate) fn save(&mut self) -> bool {
-        self.save_to(self.path.clone())
-    }
-
-    /// Escribe el mapa lateral tras un guardado correcto de la escena.
-    fn write_scripts_for(&mut self, path: &Path) -> Result<(), String> {
-        let sidecar = crate::scripts::sidecar_path(path, crate::scripts::MAP_FILE);
-        match crate::scripts::atomic_write(&sidecar, &self.script_map.encode()) {
-            Ok(()) => {
-                self.script_map_stamp = crate::import_options::stamp(&sidecar);
-                Ok(())
-            }
-            Err(error) => Err(format!("No se pudo guardar {}: {error}", sidecar.display())),
-        }
-    }
-
-    fn save_to(&mut self, path: PathBuf) -> bool {
-        if !self.ensure_editable() {
-            return false;
-        }
-        self.refresh_guids();
-        let (rewritten, broken) = self.rewrite_asset_paths();
-        let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
-        match self.document.save_to_path(&path) {
-            Ok(()) => {
-                self.path = path.clone();
-                match self
-                    .write_scripts_for(&path)
-                    .and_then(|()| self.write_materials_for(&path))
-                    .and_then(|()| self.write_lights_for(&path))
-                    .and_then(|()| self.write_environment_for(&path))
-                    .and_then(|()| self.write_ui_for(&path))
-                {
-                    Ok(()) => {
-                        self.set_status(format!("Guardada {path:?}{suffix}"));
-                        self.remember(path);
-                        true
-                    }
-                    Err(error) => {
-                        self.set_status_level(crate::status::Level::Error, error);
-                        false
-                    }
-                }
-            }
-            Err(error) => {
-                self.set_status(format!("No se pudo guardar {path:?}: {error}"));
-                false
-            }
-        }
-    }
-
-    /// Guardado usado por la consola: no escribe en `status_log` para que el
-    /// resultado del comando sea el único mensaje registrado.
-    pub(crate) fn console_save(&mut self, path: Option<&str>) -> Result<String, String> {
-        if !self.ensure_editable() {
-            return Err("Detén la simulación antes de editar".to_owned());
-        }
-        let target = path.map(PathBuf::from).unwrap_or_else(|| self.path.clone());
-        if target.as_os_str().is_empty() {
-            return Err("La escena no tiene ruta: usa save <ruta>".to_owned());
-        }
-        self.refresh_guids();
-        let (rewritten, broken) = self.rewrite_asset_paths();
-        let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
-        match self.document.save_to_path(&target) {
-            Ok(()) => {
-                self.path = target.clone();
-                self.write_scripts_for(&target)?;
-                self.write_materials_for(&target)?;
-                self.write_lights_for(&target)?;
-                self.write_environment_for(&target)?;
-                self.remember(target.clone());
-                Ok(format!("Guardada {target:?}{suffix}"))
-            }
-            Err(error) => Err(format!("No se pudo guardar {target:?}: {error}")),
-        }
-    }
-
-    /// Apertura usada por la consola; respeta el aviso de cambios sin guardar.
-    pub(crate) fn console_load(&mut self, text: &str) -> Result<String, String> {
-        if !self.ensure_editable() {
-            return Err("Detén la simulación antes de editar".to_owned());
-        }
-        let path = PathBuf::from(text);
-        if self.document.is_dirty() {
-            self.pending_action = Some(PendingAction::Open(path));
-            return Ok("Cambios sin guardar: confirma antes de abrir otra escena".to_owned());
-        }
-        match EditorDocument::load_from_path(&path) {
-            Ok(document) => {
-                self.document = document;
-                self.selection_anchor = None;
-                self.path = path.clone();
-                self.path_text = path.to_string_lossy().into_owned();
-                self.discard_preview_for_scene_change(&path);
-                self.revision += 1;
-                self.load_scripts();
-                self.load_materials();
-                self.load_lights();
-                self.load_environment();
-                self.load_ui();
-                self.refresh_guids();
-                let (rewritten, broken) = self.rewrite_asset_paths();
-                let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
-                self.remember(path.clone());
-                Ok(format!("Abierta {path:?}{suffix}"))
-            }
-            Err(error) => Err(format!("No se pudo abrir {path:?}: {error}")),
-        }
-    }
-
-    pub(crate) fn save_and_continue(&mut self) {
-        if self.save() {
-            self.continue_pending();
-        }
-    }
-
-    pub(crate) fn discard_and_continue(&mut self) {
-        self.continue_pending();
-    }
-
-    pub(crate) fn cancel_pending(&mut self) {
-        self.pending_action = None;
-        self.set_status("Acción cancelada");
-    }
-
-    fn continue_pending(&mut self) {
-        if let Some(action) = self.pending_action.take() {
-            match action {
-                PendingAction::New => self.new_document(),
-                PendingAction::Open(path) => self.open_path(path),
-            }
-        }
-    }
-
-    fn remember(&mut self, path: PathBuf) {
-        let text = path.to_string_lossy().into_owned();
-        self.recent = recent::remember(&self.recent, &text);
-        let _ = recent::save(&self.recent);
-    }
-
-    pub(crate) fn new_document(&mut self) {
-        self.document = EditorDocument::new();
-        self.script_map = crate::scripts::ScriptMap::default();
-        self.script_undo.clear();
-        self.script_redo.clear();
-        self.script_map_stamp = 0;
-        self.script_diag_stamp = 0;
-        self.material_map = crate::materials::MaterialMap::default();
-        self.material_undo.clear();
-        self.material_redo.clear();
-        self.material_map_stamp = 0;
-        self.ui_document = UiDocument::default();
-        self.ui_undo.clear();
-        self.ui_redo.clear();
-        self.ui_map_stamp = 0;
-        self.ui_selected_guid = None;
-        self.selection_anchor = None;
-        self.preview.clear();
-        self.drag = CanvasDrag::None;
-        self.path = PathBuf::from("scene.json");
-        self.path_text = self.path.to_string_lossy().into_owned();
-        self.discard_preview_for_scene_change(&self.path.clone());
-        self.revision += 1;
-        self.set_status("Escena nueva");
     }
 
     pub(crate) fn delete_selected(&mut self) {
@@ -1497,7 +1234,7 @@ impl EditorApp {
     }
 
     /// Lee los `.meta` existentes sin crear ficheros; se usa al abrir y guardar.
-    fn refresh_guids(&mut self) {
+    pub(crate) fn refresh_guids(&mut self) {
         crate::guids::refresh(self);
     }
 
@@ -1508,7 +1245,7 @@ impl EditorApp {
 
     /// Reescribe en memoria las rutas resueltas por GUID en un solo paso de
     /// undo. Las referencias desconocidas se devuelven para informar, sin tocarlas.
-    fn rewrite_asset_paths(&mut self) -> (usize, Vec<String>) {
+    pub(crate) fn rewrite_asset_paths(&mut self) -> (usize, Vec<String>) {
         crate::guids::rewrite_paths(self)
     }
 
@@ -1631,7 +1368,7 @@ impl EditorApp {
     }
 
     /// Captura el input de `egui` para el siguiente frame del contrato.
-    fn capture_play_input(&mut self, ctx: &Context) {
+    pub(crate) fn capture_play_input(&mut self, ctx: &Context) {
         crate::play::capture_input(self, ctx);
     }
 
@@ -1711,11 +1448,11 @@ impl EditorApp {
     }
 
     /// Carga un replay soltado desde el sistema de archivos (E66).
-    fn handle_dropped_preview_files(&mut self, ctx: &egui::Context) {
+    pub(crate) fn handle_dropped_preview_files(&mut self, ctx: &egui::Context) {
         crate::play::handle_dropped_files(self, ctx);
     }
 
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+    pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1821,174 +1558,13 @@ impl EditorApp {
             self.set_status("En la vista 3D, rotar y escalar se hacen desde el inspector");
         }
     }
-
-    fn sync_inspector(&mut self) {
-        let selection = self.document.selection().to_vec();
-        if self.synced_selection == selection && self.synced_revision == self.revision {
-            return;
-        }
-        self.synced_selection = selection.clone();
-        self.synced_revision = self.revision;
-
-        let Some(id) = selection.first().copied() else {
-            self.name_buffer.clear();
-            self.translation = [0.0; 3];
-            self.rotation = [0.0, 0.0, 0.0, 1.0];
-            self.rotation_degrees = [0.0; 3];
-            self.scale = [1.0; 3];
-            self.component_edit = None;
-            return;
-        };
-        let Some(entity) = self
-            .document
-            .scene()
-            .entities
-            .iter()
-            .find(|entity| entity.id == id)
-            .cloned()
-        else {
-            return;
-        };
-        self.name_buffer = entity.name.unwrap_or_default();
-        self.translation = entity.transform.translation;
-        self.rotation = entity.transform.rotation;
-        self.rotation_degrees = crate::helpers::degrees_from_quaternion(entity.transform.rotation);
-        self.scale = entity.transform.scale;
-
-        let active = self.component_edit.take().and_then(|edit| {
-            let current = self
-                .document
-                .scene()
-                .entities
-                .iter()
-                .find(|candidate| candidate.id == edit.id)?;
-            let component = current.components.get(edit.index)?.clone();
-            Some(ComponentEdit { component, ..edit })
-        });
-        self.component_edit = active;
-    }
-}
-
-impl eframe::App for EditorApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.draw(ui, &ctx);
-    }
-}
-
-impl EditorApp {
-    /// Dibuja la ventana completa. Separado de `eframe::App` para poder
-    /// ejecutarlo en pruebas sin una ventana real (auditoría de UI).
-    pub(crate) fn draw(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let ctx = ctx.clone();
-        let dt = ctx.input(|input| input.stable_dt);
-        let now_ms = (ctx.input(|input| input.time) * 1000.0) as u64;
-        self.capture_play_input(&ctx);
-        self.tick_play(dt);
-        self.tick_timeline(dt);
-        self.tick_reimport(&ctx, now_ms);
-        self.tick_scripts(now_ms);
-        self.handle_shortcuts(&ctx);
-        self.handle_dropped_preview_files(&ctx);
-        self.sync_inspector();
-
-        egui::Panel::top("toolbar")
-            .size_range(layout::TOOLBAR_HEIGHT..=layout::TOOLBAR_HEIGHT)
-            .resizable(false)
-            .show(ui, |ui| hierarchy::toolbar_ui(self, ui));
-        let hierarchy_panel = egui::Panel::left("hierarchy")
-            .size_range(layout::HIERARCHY_RANGE.0..=layout::HIERARCHY_RANGE.1)
-            .default_size(self.hierarchy_width)
-            .show(ui, |ui| hierarchy::hierarchy_ui(self, ui));
-        let hierarchy_width = hierarchy_panel.response.rect.width();
-        let assets_panel = egui::Panel::left("assets")
-            .size_range(layout::ASSETS_RANGE.0..=layout::ASSETS_RANGE.1)
-            .default_size(self.assets_width)
-            .show(ui, |ui| assets_ui(self, ui));
-        let assets_width = assets_panel.response.rect.width();
-        let inspector_panel = egui::Panel::right("inspector")
-            .size_range(layout::INSPECTOR_RANGE.0..=layout::INSPECTOR_RANGE.1)
-            .default_size(self.inspector_width)
-            .show(ui, |ui| inspector::inspector_ui(self, ui));
-        let inspector_width = inspector_panel.response.rect.width();
-        // El primero de los paneles inferiores queda pegado al borde de la
-        // ventana; la consola se apila encima de la barra de estado.
-        egui::Panel::bottom("status")
-            .size_range(layout::STATUS_HEIGHT..=layout::STATUS_HEIGHT)
-            .resizable(false)
-            .show(ui, |ui| {
-                let entities = self.document.scene().entities.len();
-                if self.status.is_empty() {
-                    ui.label(format!("Listo · {entities} entidad(es)"));
-                } else {
-                    ui.colored_label(
-                        egui::Color32::LIGHT_GREEN,
-                        format!("{} · {entities} entidad(es)", self.status),
-                    );
-                }
-            });
-        let console_panel = egui::Panel::bottom("console")
-            .size_range(layout::CONSOLE_RANGE.0..=layout::CONSOLE_RANGE.1)
-            .default_size(self.console_height)
-            .show(ui, |ui| crate::status::console_ui(self, ui));
-        let console_height = console_panel.response.rect.height();
-        let sizes_changed = self.sync_panel_sizes(
-            hierarchy_width,
-            assets_width,
-            inspector_width,
-            console_height,
-        );
-        egui::CentralPanel::default().show(ui, |ui| match self.view_mode {
-            ViewMode::TwoD => canvas_ui(self, ui),
-            ViewMode::ThreeD => crate::view3d::view3d_ui(self, ui),
-        });
-        crate::dialogs::show(self, &ctx);
-        crate::status::log_window(self, &ctx);
-        let mut validation_open = self.show_validation;
-        if validation_open {
-            egui::Window::new("Validación de escena")
-                .open(&mut validation_open)
-                .show(&ctx, |ui| crate::validation::validation_ui(self, ui));
-            self.show_validation = validation_open;
-        }
-        let mut history_open = self.show_history;
-        if history_open {
-            egui::Window::new("Historial")
-                .open(&mut history_open)
-                .show(&ctx, |ui| crate::history::history_ui(self, ui));
-            self.show_history = history_open;
-        }
-        let mut timeline_open = self.show_timeline;
-        if timeline_open {
-            egui::Window::new("Timeline de animación")
-                .open(&mut timeline_open)
-                .show(&ctx, |ui| crate::timeline::timeline_ui(self, ui));
-            self.show_timeline = timeline_open;
-        }
-        let mut environment_open = self.show_environment;
-        if environment_open {
-            egui::Window::new("Entorno 3D")
-                .open(&mut environment_open)
-                .show(&ctx, |ui| crate::environment::environment_ui(self, ui));
-            self.show_environment = environment_open;
-        }
-        let mut ui_editor_open = self.show_ui_editor;
-        if ui_editor_open {
-            egui::Window::new("Editor de UI")
-                .open(&mut ui_editor_open)
-                .show(&ctx, |ui| crate::ui::ui_editor_ui(self, ui));
-            self.show_ui_editor = ui_editor_open;
-        }
-        if sizes_changed || self.sync_window_flags() {
-            self.save_settings();
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::assets::AssetEntry;
+    use crate::layout;
     use lunar_scenes::{BodyType, Scene, SceneEntity, Shape2D};
 
     fn scene_with_dynamic_entity() -> Scene {
