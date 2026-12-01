@@ -9,7 +9,9 @@ use std::error::Error;
 use std::fmt;
 use std::path::Path;
 
-use lunar_scenes::{AnimationClip, Component, Prefab, Scene, SceneEntity, SceneError, Transform};
+use lunar_scenes::{
+    AnimationClip, Component, Prefab, Scene, SceneEntity, SceneError, SpriteMeta, Transform,
+};
 
 /// Contrato determinista de vista previa compatible con la bridge (ADR-065).
 pub mod preview;
@@ -91,6 +93,13 @@ pub enum EditorCommand {
         index: usize,
         animations: Vec<AnimationClip>,
     },
+    /// Sustituye el recorte y `fps` por defecto de un sprite conservando asset,
+    /// clips y bucle (E91, ADR-101).
+    SetSpriteMeta {
+        id: u64,
+        index: usize,
+        meta: SpriteMeta,
+    },
     /// Reordena una entidad dentro del vector de la escena (ADR-020).
     MoveEntity { id: u64, to: usize },
     /// Clona una entidad con un identificador nuevo (ADR-020).
@@ -156,6 +165,7 @@ impl EditorCommand {
             Self::SetComponents { .. } => "Editar componentes",
             Self::RemoveComponent { .. } => "Quitar componente",
             Self::SetAnimationClips { .. } => "Editar clips de animación",
+            Self::SetSpriteMeta { .. } => "Editar hoja de sprites",
             Self::MoveEntity { .. } => "Reordenar entidad",
             Self::DuplicateEntity { .. } => "Duplicar entidad",
             Self::DuplicateEntities { .. } => "Duplicar selección",
@@ -518,6 +528,24 @@ fn mutate(
                 Component::Sprite {
                     animations: target, ..
                 } => *target = animations.clone(),
+                _ => {
+                    return Err(EditorError::NotSprite {
+                        id: *id,
+                        index: *index,
+                    });
+                }
+            }
+        }
+        EditorCommand::SetSpriteMeta { id, index, meta } => {
+            let entity = entity_mut(scene, *id)?;
+            let Some(slot) = entity.components.get_mut(*index) else {
+                return Err(EditorError::ComponentIndex {
+                    id: *id,
+                    index: *index,
+                });
+            };
+            match slot {
+                Component::Sprite { meta: target, .. } => *target = *meta,
                 _ => {
                     return Err(EditorError::NotSprite {
                         id: *id,
@@ -1212,6 +1240,138 @@ mod tests {
             }),
             Err(EditorError::ComponentIndex { id: 1, index: 9 })
         );
+    }
+
+    #[test]
+    fn sprite_meta_edit_preserves_asset_and_clips_and_validates() {
+        let mut document = EditorDocument::new();
+        document
+            .apply(EditorCommand::CreateEntity { id: 1, name: None })
+            .expect("create entity");
+        let idle = AnimationClip {
+            name: "idle".to_owned(),
+            frames: vec![0, 1],
+            fps: 6.0,
+            looping: true,
+        };
+        document
+            .apply(EditorCommand::AddComponent {
+                id: 1,
+                component: Component::Sprite {
+                    asset: "sheet.png".to_owned(),
+                    meta: SpriteMeta {
+                        frame_width: 16,
+                        frame_height: 16,
+                        columns: 2,
+                        rows: 1,
+                        fps: 4.0,
+                        looping: false,
+                    },
+                    animations: vec![idle.clone()],
+                },
+            })
+            .expect("add sprite");
+
+        let edited = SpriteMeta {
+            frame_width: 12,
+            frame_height: 8,
+            columns: 4,
+            rows: 2,
+            fps: 10.0,
+            looping: false,
+        };
+        document
+            .apply(EditorCommand::SetSpriteMeta {
+                id: 1,
+                index: 0,
+                meta: edited,
+            })
+            .expect("edit meta");
+        assert_eq!(
+            document.undo_labels().last().map(String::as_str),
+            Some("Editar hoja de sprites")
+        );
+        assert_eq!(
+            document.scene().entities[0].components[0],
+            Component::Sprite {
+                asset: "sheet.png".to_owned(),
+                meta: edited,
+                animations: vec![idle.clone()],
+            }
+        );
+
+        let invalid = SpriteMeta {
+            columns: 0,
+            ..edited
+        };
+        assert!(
+            document
+                .apply(EditorCommand::SetSpriteMeta {
+                    id: 1,
+                    index: 0,
+                    meta: invalid,
+                })
+                .is_err()
+        );
+        let too_small = SpriteMeta {
+            columns: 1,
+            rows: 1,
+            ..edited
+        };
+        assert!(
+            document
+                .apply(EditorCommand::SetSpriteMeta {
+                    id: 1,
+                    index: 0,
+                    meta: too_small,
+                })
+                .is_err()
+        );
+        assert_eq!(
+            document.scene().entities[0].components[0],
+            Component::Sprite {
+                asset: "sheet.png".to_owned(),
+                meta: edited,
+                animations: vec![idle],
+            }
+        );
+
+        document
+            .apply(EditorCommand::AddComponent {
+                id: 1,
+                component: Component::Image {
+                    asset: "plain.png".to_owned(),
+                },
+            })
+            .expect("add image");
+        assert_eq!(
+            document.apply(EditorCommand::SetSpriteMeta {
+                id: 1,
+                index: 1,
+                meta: edited,
+            }),
+            Err(EditorError::NotSprite { id: 1, index: 1 })
+        );
+        assert_eq!(
+            document.apply(EditorCommand::SetSpriteMeta {
+                id: 1,
+                index: 9,
+                meta: edited,
+            }),
+            Err(EditorError::ComponentIndex { id: 1, index: 9 })
+        );
+
+        assert!(document.undo());
+        assert!(document.undo());
+        let Component::Sprite { meta, .. } = &document.scene().entities[0].components[0] else {
+            panic!("el componente 0 sigue siendo un sprite");
+        };
+        assert_eq!(meta.fps, 4.0);
+        assert!(document.redo());
+        let Component::Sprite { meta, .. } = &document.scene().entities[0].components[0] else {
+            panic!("el componente 0 sigue siendo un sprite");
+        };
+        assert_eq!(meta.fps, 10.0);
     }
 
     #[test]

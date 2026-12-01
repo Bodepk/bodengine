@@ -217,6 +217,19 @@ fn apply_animations(
     }
 }
 
+/// Envía una edición de la hoja al documento con etiqueta de historial estable
+/// (E91, ADR-101).
+fn apply_meta(app: &mut EditorApp, id: u64, index: usize, meta: SpriteMeta) -> bool {
+    app.timeline_state.playing = false;
+    match app.try_apply(EditorCommand::SetSpriteMeta { id, index, meta }) {
+        Ok(()) => true,
+        Err(error) => {
+            app.set_status(format!("No se pudo editar la hoja de sprites: {error}"));
+            false
+        }
+    }
+}
+
 /// Dibuja la ventana de timeline y envía las ediciones al historial.
 pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.heading("Timeline de animación");
@@ -228,6 +241,68 @@ pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
         ui.label("La entidad seleccionada no tiene un sprite.");
         return;
     };
+
+    let mut meta_draft = meta;
+    let mut meta_changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Hoja");
+        meta_changed |= ui
+            .add(
+                egui::DragValue::new(&mut meta_draft.frame_width)
+                    .range(1..=4096)
+                    .prefix("ancho ")
+                    .update_while_editing(false),
+            )
+            .changed();
+        meta_changed |= ui
+            .add(
+                egui::DragValue::new(&mut meta_draft.frame_height)
+                    .range(1..=4096)
+                    .prefix("alto ")
+                    .update_while_editing(false),
+            )
+            .changed();
+    });
+    ui.horizontal(|ui| {
+        meta_changed |= ui
+            .add(
+                egui::DragValue::new(&mut meta_draft.columns)
+                    .range(1..=256)
+                    .prefix("cols ")
+                    .update_while_editing(false),
+            )
+            .changed();
+        meta_changed |= ui
+            .add(
+                egui::DragValue::new(&mut meta_draft.rows)
+                    .range(1..=256)
+                    .prefix("filas ")
+                    .update_while_editing(false),
+            )
+            .changed();
+        meta_changed |= ui
+            .add(
+                egui::DragValue::new(&mut meta_draft.fps)
+                    .speed(0.1)
+                    .range(0.0..=60.0)
+                    .prefix("fps hoja ")
+                    .update_while_editing(false),
+            )
+            .changed();
+    });
+    if meta_changed {
+        let next = SpriteMeta {
+            frame_width: meta_draft.frame_width.max(1),
+            frame_height: meta_draft.frame_height.max(1),
+            columns: meta_draft.columns.max(1),
+            rows: meta_draft.rows.max(1),
+            fps: meta_draft.fps.max(0.0),
+            looping: meta.looping,
+        };
+        if apply_meta(app, id, component_index, next) {
+            return;
+        }
+    }
     if !clips.is_empty() && app.timeline_state.clip >= clips.len() {
         app.timeline_state.clip = 0;
         app.timeline_state.elapsed = 0.0;
@@ -641,6 +716,66 @@ mod tests {
     }
 
     #[test]
+    fn sprite_meta_edits_are_undoable_and_validated() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let mut scene = lunar_scenes::Scene::new();
+        let mut entity = SceneEntity::new(1);
+        let initial = SpriteMeta {
+            frame_width: 16,
+            frame_height: 16,
+            columns: 2,
+            rows: 1,
+            fps: 4.0,
+            looping: false,
+        };
+        entity.components.push(Component::Sprite {
+            asset: "hero.png".to_owned(),
+            meta: initial,
+            animations: vec![clip(&[0, 1], 4.0, true)],
+        });
+        scene.entities.push(entity);
+        app.document = EditorDocument::from_scene(scene).expect("document");
+        app.select_clicked(1, false, false);
+
+        let edited = SpriteMeta {
+            frame_width: 12,
+            frame_height: 8,
+            columns: 4,
+            rows: 2,
+            fps: 9.0,
+            looping: false,
+        };
+        assert!(apply_meta(&mut app, 1, 0, edited));
+        assert_eq!(
+            app.document.undo_labels().last().map(String::as_str),
+            Some("Editar hoja de sprites")
+        );
+        let Component::Sprite { meta, .. } = &app.document.scene().entities[0].components[0] else {
+            panic!("sprite esperado");
+        };
+        assert_eq!(*meta, edited);
+
+        let invalid = SpriteMeta {
+            columns: 1,
+            rows: 1,
+            ..edited
+        };
+        assert!(!apply_meta(&mut app, 1, 0, invalid));
+        assert!(app.status_text().contains("No se pudo editar la hoja"));
+        let Component::Sprite { meta, .. } = &app.document.scene().entities[0].components[0] else {
+            panic!("sprite esperado");
+        };
+        assert_eq!(*meta, edited);
+
+        assert!(app.document.undo());
+        let Component::Sprite { meta, .. } = &app.document.scene().entities[0].components[0] else {
+            panic!("sprite esperado");
+        };
+        assert_eq!(*meta, initial);
+    }
+
+    #[test]
     fn the_window_draws_the_selected_clip() {
         let ctx = egui::Context::default();
         let mut entity = SceneEntity::new(1);
@@ -693,5 +828,7 @@ mod tests {
         assert!(texts.iter().any(|text| text.contains("Fotograma")));
         assert!(texts.iter().any(|text| text.contains("+ Clip")));
         assert!(texts.iter().any(|text| text.contains("Bucle")));
+        assert!(texts.iter().any(|text| text.contains("Hoja")));
+        assert!(texts.iter().any(|text| text.contains("fps hoja")));
     }
 }

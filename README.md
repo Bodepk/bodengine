@@ -207,7 +207,7 @@ Los diagnósticos (ADR-028) añaden `FrameMetricsCpp` con coste de CPU/render y 
 | H30 | Fase 9: partición de `app.rs` en `draw.rs` y `scene_io.rs` (E86–E88, ADR-098) | ✅ |
 | H31 | Fase 9: persistencia de la sesión del editor (E89, ADR-099) | ✅ |
 | H32 | Fase 9: paridad de comandos de la consola (E90, ADR-100) | ✅ |
-| H33 | Fase 9: edición de `SpriteMeta` desde la timeline (E91, ADR-101) | ⏳ |
+| H33 | Fase 9: edición de `SpriteMeta` desde la timeline (E91, ADR-101) | ✅ |
 | H34 | Fase 9: reconciliación estructural de prefabs (E92, ADR-102) | ⏳ |
 
 Las decisiones y sus consecuencias están en [`docs/adr`](docs/adr/ADR-000-index.md). El historial de versiones está en [`CHANGELOG.md`](CHANGELOG.md). Los textos de licencia del workspace están en `LICENSE-MIT` y `LICENSE-APACHE`.
