@@ -86,6 +86,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - ADR-101: `EditorCommand::SetSpriteMeta` permitirá editar recorte y `fps` por defecto desde la timeline con validación y undo, conservando asset y clips.
 - ADR-102: la reconciliación estructural de prefabs sustituirá instancias divergentes por la plantilla, conservando la traslación de la raíz y reportando ambigüedades en un solo paso de undo.
 - E86–E88 y ADR-098: `app.rs` se divide en `draw.rs` (dibujo, inspector y ventanas) y `scene_io.rs` (crear, abrir, guardar, recientes y consola), sin cambiar el comportamiento ni el núcleo transaccional; se corrige el README sobre la presentación GPU de mallas. H30 queda cerrado.
+- E89 y ADR-099: `settings.txt` guarda y restaura el tamaño, la posición y el maximizado de la ventana, los filtros de validación y la búsqueda de la jerarquía; los valores inválidos o antiguos caen a los defaults sin tocar la escena. H31 queda cerrado.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.

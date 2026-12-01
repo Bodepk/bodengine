@@ -10,11 +10,14 @@ use crate::assets::AssetView;
 use crate::config::config_dir;
 use crate::layout;
 use crate::tools::TransformSpace;
+use crate::validation::ValidationFilter;
 use crate::view3d::{Camera3D, ShadingMode, ViewMode, clamp_camera};
 
 pub(crate) const DEFAULT_ASSETS_ROOT: &str = "examples/sprite_platformer/assets";
 pub(crate) const MIN_ZOOM: f32 = 8.0;
 pub(crate) const MAX_ZOOM: f32 = 512.0;
+/// Límite defensivo para geometrías restauradas de `settings.txt`.
+pub(crate) const MAX_WINDOW_SIZE: f32 = 10000.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EditorSettings {
@@ -52,6 +55,13 @@ pub(crate) struct EditorSettings {
     pub(crate) show_ui_editor: bool,
     /// Última ruta de replay elegida (E67, ADR-077).
     pub(crate) preview_path: String,
+    /// Geometría y estado de la ventana principal (E89, ADR-099).
+    pub(crate) window_size: [f32; 2],
+    pub(crate) window_position: Option<[f32; 2]>,
+    pub(crate) window_maximized: bool,
+    /// Filtros de validación y búsqueda de jerarquía (E89, ADR-099).
+    pub(crate) validation_filter: ValidationFilter,
+    pub(crate) hierarchy_query: String,
 }
 
 impl Default for EditorSettings {
@@ -80,6 +90,11 @@ impl Default for EditorSettings {
             show_environment: false,
             show_ui_editor: false,
             preview_path: String::new(),
+            window_size: layout::WINDOW_SIZE,
+            window_position: None,
+            window_maximized: false,
+            validation_filter: ValidationFilter::default(),
+            hierarchy_query: String::new(),
         }
     }
 }
@@ -106,6 +121,17 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         ViewMode::ThreeD => "3d",
     };
     let preview_path = settings.preview_path.replace(['\r', '\n'], "");
+    let window_position = settings
+        .window_position
+        .map_or_else(String::new, |position| {
+            format!("window_x={}\nwindow_y={}\n", position[0], position[1])
+        });
+    let validation_query = settings.validation_filter.query.replace(['\r', '\n'], "");
+    let validation_category = settings
+        .validation_filter
+        .category
+        .map_or("", crate::validation::IssueCategory::key);
+    let hierarchy_query = settings.hierarchy_query.replace(['\r', '\n'], "");
     format!(
         "assets_root={root}\ncenter_x={center_x}\ncenter_y={center_y}\nzoom={zoom}\n\
          show_grid={show_grid}\nshow_grid3d={show_grid3d}\nshow_colliders={show_colliders}\n\
@@ -118,7 +144,12 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
          show_log={show_log}\nshow_history={show_history}\n\
          show_validation={show_validation}\nshow_timeline={show_timeline}\n\
          show_environment={show_environment}\nshow_ui_editor={show_ui_editor}\n\
-          preview_path={preview_path}\n",
+          preview_path={preview_path}\n\
+         window_width={window_width}\nwindow_height={window_height}\n\
+         window_maximized={window_maximized}\n{window_position}\
+         validation_errors={validation_errors}\nvalidation_warnings={validation_warnings}\n\
+         validation_query={validation_query}\nvalidation_category={validation_category}\n\
+         hierarchy_query={hierarchy_query}\n",
         center_x = settings.center[0],
         center_y = settings.center[1],
         zoom = settings.zoom,
@@ -142,6 +173,11 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         show_timeline = settings.show_timeline,
         show_environment = settings.show_environment,
         show_ui_editor = settings.show_ui_editor,
+        window_width = settings.window_size[0],
+        window_height = settings.window_size[1],
+        window_maximized = settings.window_maximized,
+        validation_errors = settings.validation_filter.errors,
+        validation_warnings = settings.validation_filter.warnings,
     )
 }
 
@@ -149,6 +185,8 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
 #[must_use]
 pub(crate) fn decode(contents: &str) -> EditorSettings {
     let mut settings = EditorSettings::default();
+    let mut window_x = None;
+    let mut window_y = None;
     for line in contents.lines() {
         let Some((key, value)) = line.trim().split_once('=') else {
             continue;
@@ -278,9 +316,46 @@ pub(crate) fn decode(contents: &str) -> EditorSettings {
             }
             "show_ui_editor" => settings.show_ui_editor = boolean(value, settings.show_ui_editor),
             "preview_path" if !value.is_empty() => settings.preview_path = value.to_owned(),
+            "window_width" => {
+                if let Some(number) = finite(value) {
+                    settings.window_size[0] =
+                        number.clamp(layout::MIN_WINDOW_SIZE[0], MAX_WINDOW_SIZE);
+                }
+            }
+            "window_height" => {
+                if let Some(number) = finite(value) {
+                    settings.window_size[1] =
+                        number.clamp(layout::MIN_WINDOW_SIZE[1], MAX_WINDOW_SIZE);
+                }
+            }
+            "window_x" => window_x = finite(value),
+            "window_y" => window_y = finite(value),
+            "window_maximized" => {
+                settings.window_maximized = boolean(value, settings.window_maximized);
+            }
+            "validation_errors" => {
+                settings.validation_filter.errors =
+                    boolean(value, settings.validation_filter.errors);
+            }
+            "validation_warnings" => {
+                settings.validation_filter.warnings =
+                    boolean(value, settings.validation_filter.warnings);
+            }
+            "validation_query" => {
+                settings.validation_filter.query = value.replace(['\r', '\n'], "");
+            }
+            "validation_category" => {
+                settings.validation_filter.category = if value.is_empty() {
+                    None
+                } else {
+                    crate::validation::IssueCategory::from_key(value)
+                };
+            }
+            "hierarchy_query" => settings.hierarchy_query = value.replace(['\r', '\n'], ""),
             _ => {}
         }
     }
+    settings.window_position = window_x.zip(window_y).map(|(x, y)| [x, y]);
     settings.camera = clamp_camera(settings.camera);
     settings
 }
@@ -354,6 +429,11 @@ pub(crate) fn snapshot(app: &EditorApp) -> EditorSettings {
         show_environment: app.show_environment,
         show_ui_editor: app.show_ui_editor,
         preview_path: app.preview_path_text.clone(),
+        window_size: app.window_size,
+        window_position: app.window_position,
+        window_maximized: app.window_maximized,
+        validation_filter: app.validation_filter.clone(),
+        hierarchy_query: app.hierarchy_query.clone(),
     }
 }
 
@@ -378,6 +458,57 @@ pub(crate) fn sync_panel_sizes(
     app.inspector_width = inspector;
     app.console_height = console;
     changed
+}
+
+/// Refleja la geometría de la ventana principal y guarda solo cambios reales
+/// (E89, ADR-099). Nunca sustituye el tamaño por el de una ventana maximizada.
+pub(crate) fn sync_window_state(app: &mut EditorApp, ctx: &egui::Context) -> bool {
+    let (inner, maximized, minimized) = ctx.input(|input| {
+        let viewport = input.viewport();
+        (viewport.inner_rect, viewport.maximized, viewport.minimized)
+    });
+    if minimized == Some(true) {
+        return false;
+    }
+    let mut changed = false;
+    if let Some(maximized) = maximized
+        && app.window_maximized != maximized
+    {
+        app.window_maximized = maximized;
+        changed = true;
+    }
+    if app.window_maximized {
+        return changed;
+    }
+    if let Some(rect) = inner {
+        let size = [
+            rect.width()
+                .clamp(layout::MIN_WINDOW_SIZE[0], MAX_WINDOW_SIZE),
+            rect.height()
+                .clamp(layout::MIN_WINDOW_SIZE[1], MAX_WINDOW_SIZE),
+        ];
+        if app.window_size != size {
+            app.window_size = size;
+            changed = true;
+        }
+        let position = [rect.min.x, rect.min.y];
+        if app.window_position != Some(position) {
+            app.window_position = Some(position);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Detecta cambios en los filtros de validación o en la búsqueda de jerarquía
+/// que deban escribirse en `settings.txt` (E89, ADR-099).
+pub(crate) fn sync_filter_state(app: &mut EditorApp) -> bool {
+    let current = (app.validation_filter.clone(), app.hierarchy_query.clone());
+    if app.persisted_filters == current {
+        return false;
+    }
+    app.persisted_filters = current;
+    true
 }
 
 /// Persiste las preferencias actuales sin alterar el estado del editor (E79).
@@ -579,6 +710,61 @@ mod tests {
         assert_eq!(settings.camera.target[0], 0.0);
         assert!(settings.show_timeline);
         assert!(!settings.show_history);
+    }
+
+    #[test]
+    fn window_geometry_round_trips_and_is_clamped() {
+        let settings = EditorSettings {
+            window_size: [1400.0, 900.0],
+            window_position: Some([-120.0, 40.0]),
+            window_maximized: true,
+            ..EditorSettings::default()
+        };
+        assert_eq!(decode(&encode(&settings)), settings);
+
+        let clamped = decode("window_width=5\nwindow_height=99999\nwindow_maximized=true");
+        assert_eq!(clamped.window_size[0], layout::MIN_WINDOW_SIZE[0]);
+        assert_eq!(clamped.window_size[1], MAX_WINDOW_SIZE);
+        assert!(clamped.window_maximized);
+
+        // Una sola coordenada no basta para restaurar una posición.
+        assert_eq!(decode("window_x=10").window_position, None);
+        assert_eq!(
+            decode("window_x=10\nwindow_y=20").window_position,
+            Some([10.0, 20.0])
+        );
+    }
+
+    #[test]
+    fn validation_filters_and_hierarchy_query_round_trip() {
+        let settings = EditorSettings {
+            validation_filter: ValidationFilter {
+                errors: false,
+                warnings: true,
+                query: "hola".to_owned(),
+                category: Some(crate::validation::IssueCategory::Sprite),
+            },
+            hierarchy_query: "héroe".to_owned(),
+            ..EditorSettings::default()
+        };
+        assert_eq!(decode(&encode(&settings)), settings);
+
+        let decoded = decode(
+            "validation_errors=false\nvalidation_warnings=false\n\
+             validation_category=SPRITE\nvalidation_query=salto\nhierarchy_query=raíz",
+        );
+        assert!(!decoded.validation_filter.errors);
+        assert!(!decoded.validation_filter.warnings);
+        assert_eq!(
+            decoded.validation_filter.category,
+            Some(crate::validation::IssueCategory::Sprite)
+        );
+        assert_eq!(decoded.validation_filter.query, "salto");
+        assert_eq!(decoded.hierarchy_query, "raíz");
+
+        let unknown = decode("validation_category=raro\nvalidation_errors=quizá");
+        assert_eq!(unknown.validation_filter.category, None);
+        assert!(unknown.validation_filter.errors);
     }
 
     #[test]

@@ -187,7 +187,9 @@ impl EditorApp {
                 .show(&ctx, |ui| crate::ui::ui_editor_ui(self, ui));
             self.show_ui_editor = ui_editor_open;
         }
-        if sizes_changed || self.sync_window_flags() {
+        let window_changed = crate::settings::sync_window_state(self, &ctx);
+        let filters_changed = crate::settings::sync_filter_state(self);
+        if sizes_changed || window_changed || filters_changed || self.sync_window_flags() {
             self.save_settings();
         }
     }

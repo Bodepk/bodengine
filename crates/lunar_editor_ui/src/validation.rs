@@ -71,6 +71,28 @@ impl IssueCategory {
             Self::Preview => "Preview",
         }
     }
+
+    /// Clave estable para `settings.txt` (E89, ADR-099).
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Scene => "scene",
+            Self::Entity => "entity",
+            Self::Prefab => "prefab",
+            Self::Asset => "asset",
+            Self::Sprite => "sprite",
+            Self::Script => "script",
+            Self::Ui => "ui",
+            Self::Preview => "preview",
+        }
+    }
+
+    /// Lee una clave de `settings.txt`; un valor desconocido cae a «todas».
+    pub(crate) fn from_key(value: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|category| category.key().eq_ignore_ascii_case(value))
+    }
 }
 
 /// Problema de escena, assets o scripts listo para mostrar y exportar.
@@ -111,7 +133,7 @@ impl Issue {
     }
 }
 
-/// Filtros de la ventana; no se persisten (ADR-061/062).
+/// Filtros de la ventana; se restauran al iniciar (E89, ADR-099).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidationFilter {
     pub(crate) errors: bool,

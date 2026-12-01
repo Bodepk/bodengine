@@ -84,7 +84,7 @@ pub(crate) struct EditorApp {
     pub(crate) status_log: Vec<LogEntry>,
     pub(crate) console_filter: ConsoleFilter,
     pub(crate) console_search: String,
-    /// Filtro de búsqueda de la jerarquía; no se persiste (E73, ADR-085).
+    /// Filtro de búsqueda de la jerarquía; se restaura al iniciar (E89, ADR-099).
     pub(crate) hierarchy_query: String,
     /// Línea en curso, historial y navegación de la consola de comandos (E19).
     pub(crate) console_input: String,
@@ -98,7 +98,7 @@ pub(crate) struct EditorApp {
     /// Informe de validación y su ventana (E46); solo se persiste si está abierta (E54).
     pub(crate) show_validation: bool,
     pub(crate) validation_issues: Vec<crate::validation::Issue>,
-    /// Filtros de la ventana de validación; no se persisten (E55, ADR-062).
+    /// Filtros de la ventana de validación; se restauran al iniciar (E89, ADR-099).
     pub(crate) validation_filter: crate::validation::ValidationFilter,
     /// Incidencias de replay del Play, efímeras y fuera del documento (E62).
     preview_issues: Vec<crate::validation::Issue>,
@@ -169,6 +169,12 @@ pub(crate) struct EditorApp {
     pub(crate) console_height: f32,
     /// Última combinación escrita en `settings.txt` (E54, ADR-061).
     pub(crate) persisted_windows: [bool; 6],
+    /// Geometría de la ventana restaurada y persistida (E89, ADR-099).
+    pub(crate) window_size: [f32; 2],
+    pub(crate) window_position: Option<[f32; 2]>,
+    pub(crate) window_maximized: bool,
+    /// Última combinación de filtros persistida (E89, ADR-099).
+    pub(crate) persisted_filters: (crate::validation::ValidationFilter, String),
     pub(crate) view3d_drag: Drag3D,
     pub(crate) view_center: [f32; 2],
     pub(crate) zoom: f32,
@@ -257,7 +263,7 @@ impl EditorApp {
             status_log,
             console_filter: ConsoleFilter::default(),
             console_search: String::new(),
-            hierarchy_query: String::new(),
+            hierarchy_query: settings.hierarchy_query.clone(),
             console_input: String::new(),
             console_history: Vec::new(),
             console_history_index: None,
@@ -266,7 +272,7 @@ impl EditorApp {
             show_history: settings.show_history,
             show_validation: settings.show_validation,
             validation_issues: Vec::new(),
-            validation_filter: crate::validation::ValidationFilter::default(),
+            validation_filter: settings.validation_filter.clone(),
             preview_issues: Vec::new(),
             show_timeline: settings.show_timeline,
             timeline_state: crate::timeline::TimelineState::default(),
@@ -325,6 +331,13 @@ impl EditorApp {
                 settings.show_environment,
                 settings.show_ui_editor,
             ],
+            window_size: settings.window_size,
+            window_position: settings.window_position,
+            window_maximized: settings.window_maximized,
+            persisted_filters: (
+                settings.validation_filter.clone(),
+                settings.hierarchy_query.clone(),
+            ),
             view3d_drag: Drag3D::default(),
             view_center: settings.center,
             zoom: settings.zoom,

@@ -56,12 +56,19 @@ pub fn run() -> eframe::Result<()> {
     // que la ventana y la barra de tareas no dependan de esa versión.
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .expect("el icono embebido del editor es válido");
+    // La geometría se restaura antes de crear la ventana (E89, ADR-099).
+    let settings = settings::load();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Lunar Editor")
+        .with_inner_size(settings.window_size)
+        .with_min_inner_size(layout::MIN_WINDOW_SIZE)
+        .with_maximized(settings.window_maximized)
+        .with_icon(icon);
+    if let Some(position) = settings.window_position {
+        viewport = viewport.with_position(position);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Lunar Editor")
-            .with_inner_size(layout::WINDOW_SIZE)
-            .with_min_inner_size(layout::MIN_WINDOW_SIZE)
-            .with_icon(icon),
+        viewport,
         ..Default::default()
     };
 
