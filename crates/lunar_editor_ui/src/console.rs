@@ -56,11 +56,20 @@ pub(crate) enum Command {
     Get { id: u64, key: String },
     Save { path: Option<String> },
     Load { path: String },
+    Open { path: String },
     ValidationExport { path: Option<String> },
     Preview { action: PreviewAction },
+    Undo { remaining: Option<usize> },
+    Redo { remaining: Option<usize> },
+    Duplicate,
+    Copy,
+    Cut,
+    Paste,
+    Parent { id: u64, parent: Option<u64> },
+    Move { id: u64, to: usize },
 }
 
-const COMMANDS: [&str; 10] = [
+const COMMANDS: [&str; 19] = [
     "spawn",
     "select",
     "destroy",
@@ -68,8 +77,17 @@ const COMMANDS: [&str; 10] = [
     "get",
     "save",
     "load",
+    "open",
     "validation",
     "preview",
+    "undo",
+    "redo",
+    "duplicate",
+    "copy",
+    "cut",
+    "paste",
+    "parent",
+    "move",
     "help",
 ];
 
@@ -121,6 +139,11 @@ fn parse_id(text: &str) -> Result<u64, String> {
         .map_err(|_| format!("Identificador no válido: {text}"))
 }
 
+fn parse_index(text: &str) -> Result<usize, String> {
+    text.parse::<usize>()
+        .map_err(|_| format!("Índice no válido: {text}"))
+}
+
 /// Parseo determinista de una línea. Nunca ejecuta nada.
 pub(crate) fn parse(line: &str) -> Result<Command, String> {
     let tokens = tokenize(line)?;
@@ -166,6 +189,58 @@ pub(crate) fn parse(line: &str) -> Result<Command, String> {
         "load" => match tail {
             [path] => Ok(Command::Load { path: path.clone() }),
             _ => Err("Uso: load <ruta>".to_owned()),
+        },
+        "open" => match tail {
+            [path] => Ok(Command::Open { path: path.clone() }),
+            _ => Err("Uso: open <ruta>".to_owned()),
+        },
+        "undo" => match tail {
+            [] => Ok(Command::Undo { remaining: None }),
+            [remaining] => Ok(Command::Undo {
+                remaining: Some(parse_index(remaining)?),
+            }),
+            _ => Err("Uso: undo [pendientes]".to_owned()),
+        },
+        "redo" => match tail {
+            [] => Ok(Command::Redo { remaining: None }),
+            [remaining] => Ok(Command::Redo {
+                remaining: Some(parse_index(remaining)?),
+            }),
+            _ => Err("Uso: redo [pendientes]".to_owned()),
+        },
+        "duplicate" => match tail {
+            [] => Ok(Command::Duplicate),
+            _ => Err("Uso: duplicate".to_owned()),
+        },
+        "copy" => match tail {
+            [] => Ok(Command::Copy),
+            _ => Err("Uso: copy".to_owned()),
+        },
+        "cut" => match tail {
+            [] => Ok(Command::Cut),
+            _ => Err("Uso: cut".to_owned()),
+        },
+        "paste" => match tail {
+            [] => Ok(Command::Paste),
+            _ => Err("Uso: paste".to_owned()),
+        },
+        "parent" => match tail {
+            [id, parent] => Ok(Command::Parent {
+                id: parse_id(id)?,
+                parent: if parent.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(parse_id(parent)?)
+                },
+            }),
+            _ => Err("Uso: parent <id> <id|none>".to_owned()),
+        },
+        "move" => match tail {
+            [id, to] => Ok(Command::Move {
+                id: parse_id(id)?,
+                to: parse_index(to)?,
+            }),
+            _ => Err("Uso: move <id> <índice>".to_owned()),
         },
         "validation" => match tail {
             [subcommand] if subcommand.eq_ignore_ascii_case("export") => {
@@ -446,7 +521,7 @@ fn preview_validate(app: &mut EditorApp, path: Option<&str>) -> CommandOutcome {
 pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
     match command {
         Command::Help => CommandOutcome::info(
-            "comandos: spawn [nombre] | select <id> | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | load <ruta> | validation export [ruta] | preview <status|record|export|replay|validate|stop> [ruta]",
+            "comandos: spawn [nombre] | select <id> | destroy <id> | set <id> <clave> <valor> | get <id> [clave] | save [ruta] | open <ruta> | load <ruta> (alias) | undo [pendientes] | redo [pendientes] | duplicate | copy | cut | paste | parent <id> <id|none> | move <id> <índice> | validation export [ruta] | preview <status|record|export|replay|validate|stop> [ruta]",
         ),
         Command::Spawn { name } => {
             let id = crate::helpers::next_entity_id(app.document.scene());
@@ -488,6 +563,115 @@ pub(crate) fn execute(app: &mut EditorApp, command: Command) -> CommandOutcome {
         },
         Command::Load { path } => match app.console_load(&path) {
             Ok(message) => CommandOutcome::info(message),
+            Err(error) => CommandOutcome::error(error),
+        },
+        Command::Open { path } => match app.console_load(&path) {
+            Ok(message) => CommandOutcome::info(message),
+            Err(error) => CommandOutcome::error(error),
+        },
+        Command::Undo { remaining } => {
+            if !app.ensure_editable() {
+                return CommandOutcome::error("Detén la simulación antes de editar");
+            }
+            let before = app.document.undo_len();
+            if let Some(remaining) = remaining {
+                app.undo_to(remaining);
+            } else {
+                app.undo();
+            }
+            let done = before.saturating_sub(app.document.undo_len());
+            if done == 0 {
+                CommandOutcome::error("Nada para deshacer")
+            } else {
+                CommandOutcome::info(format!("Deshechas {done} operación(es)"))
+            }
+        }
+        Command::Redo { remaining } => {
+            if !app.ensure_editable() {
+                return CommandOutcome::error("Detén la simulación antes de editar");
+            }
+            let before = app.document.redo_len();
+            if let Some(remaining) = remaining {
+                app.redo_to(remaining);
+            } else {
+                app.redo();
+            }
+            let done = before.saturating_sub(app.document.redo_len());
+            if done == 0 {
+                CommandOutcome::error("Nada para rehacer")
+            } else {
+                CommandOutcome::info(format!("Rehechas {done} operación(es)"))
+            }
+        }
+        Command::Duplicate => {
+            if !app.ensure_editable() {
+                return CommandOutcome::error("Detén la simulación antes de editar");
+            }
+            if app.document.selection().is_empty() {
+                return CommandOutcome::error("Selecciona una entidad para duplicar");
+            }
+            let before = app.document.scene().entities.len();
+            app.duplicate_selected();
+            let after = app.document.scene().entities.len();
+            if after > before {
+                CommandOutcome::info(format!("Duplicadas {} entidad(es)", after - before))
+            } else {
+                CommandOutcome::error(app.status_text().to_owned())
+            }
+        }
+        Command::Copy => {
+            if !app.ensure_editable() {
+                return CommandOutcome::error("Detén la simulación antes de editar");
+            }
+            if app.document.selection().is_empty() {
+                return CommandOutcome::error("Selecciona una entidad para copiar");
+            }
+            app.copy_selected();
+            CommandOutcome::info(format!("Copiadas {} entidad(es)", app.clipboard.len()))
+        }
+        Command::Cut => {
+            if !app.ensure_editable() {
+                return CommandOutcome::error("Detén la simulación antes de editar");
+            }
+            if app.document.selection().is_empty() {
+                return CommandOutcome::error("Selecciona una entidad para cortar");
+            }
+            let before = app.document.scene().entities.len();
+            app.cut_selected();
+            let after = app.document.scene().entities.len();
+            if after < before {
+                CommandOutcome::info(format!("Cortadas {} entidad(es)", before - after))
+            } else {
+                CommandOutcome::error(app.status_text().to_owned())
+            }
+        }
+        Command::Paste => {
+            if !app.ensure_editable() {
+                return CommandOutcome::error("Detén la simulación antes de editar");
+            }
+            if !app.has_clipboard() {
+                return CommandOutcome::error("Portapapeles vacío");
+            }
+            let before = app.document.scene().entities.len();
+            app.paste_clipboard();
+            let after = app.document.scene().entities.len();
+            if after > before {
+                CommandOutcome::info(format!("Pegadas {} entidad(es)", after - before))
+            } else {
+                CommandOutcome::error(app.status_text().to_owned())
+            }
+        }
+        Command::Parent { id, parent } => {
+            match app.try_apply(EditorCommand::SetParent { id, parent }) {
+                Ok(()) => CommandOutcome::info(match parent {
+                    Some(parent) => format!("#{id} ahora es hijo de #{parent}"),
+                    None => format!("#{id} ahora es raíz"),
+                }),
+                Err(error) => CommandOutcome::error(error),
+            }
+        }
+        Command::Move { id, to } => match app.try_apply(EditorCommand::MoveEntity { id, to }) {
+            Ok(()) => CommandOutcome::info(format!("Entidad #{id} movida al índice {to}")),
             Err(error) => CommandOutcome::error(error),
         },
         Command::ValidationExport { path } => match app.export_validation_report(path.as_deref()) {
@@ -574,6 +758,47 @@ mod tests {
             }
         );
         assert_eq!(
+            parse("open escena.json").unwrap(),
+            Command::Open {
+                path: "escena.json".to_owned()
+            }
+        );
+        assert_eq!(parse("undo").unwrap(), Command::Undo { remaining: None });
+        assert_eq!(
+            parse("undo 2").unwrap(),
+            Command::Undo { remaining: Some(2) }
+        );
+        assert_eq!(
+            parse("REDO 0").unwrap(),
+            Command::Redo { remaining: Some(0) }
+        );
+        assert_eq!(parse("duplicate").unwrap(), Command::Duplicate);
+        assert_eq!(parse("copy").unwrap(), Command::Copy);
+        assert_eq!(parse("cut").unwrap(), Command::Cut);
+        assert_eq!(parse("paste").unwrap(), Command::Paste);
+        assert_eq!(
+            parse("parent 3 4").unwrap(),
+            Command::Parent {
+                id: 3,
+                parent: Some(4)
+            }
+        );
+        assert_eq!(
+            parse("parent 3 none").unwrap(),
+            Command::Parent {
+                id: 3,
+                parent: None
+            }
+        );
+        assert_eq!(parse("move 3 0").unwrap(), Command::Move { id: 3, to: 0 });
+        assert!(parse("undo dos").is_err());
+        assert!(parse("redo -1").is_err());
+        assert!(parse("duplicate 1").is_err());
+        assert!(parse("parent 3").is_err());
+        assert!(parse("parent 3 xx").is_err());
+        assert!(parse("move 3 x").is_err());
+        assert!(parse("open").is_err());
+        assert_eq!(
             parse("validation export").unwrap(),
             Command::ValidationExport { path: None }
         );
@@ -644,6 +869,12 @@ mod tests {
         assert_eq!(complete("s"), None);
         assert_eq!(complete("set x"), None);
         assert_eq!(complete("  lo"), Some("load ".to_owned()));
+        assert_eq!(complete("op"), Some("open ".to_owned()));
+        assert_eq!(complete("u"), Some("undo ".to_owned()));
+        assert_eq!(complete("re"), Some("redo ".to_owned()));
+        assert_eq!(complete("p"), None);
+        assert_eq!(complete("c"), None);
+        assert_eq!(complete("par"), Some("parent ".to_owned()));
     }
 
     #[test]
@@ -736,6 +967,118 @@ mod tests {
     }
 
     #[test]
+    fn editing_commands_share_history_and_clipboard() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        assert_eq!(
+            execute(&mut app, parse("spawn alfa").unwrap()).level,
+            Level::Info
+        );
+        assert_eq!(
+            execute(&mut app, parse("spawn beta").unwrap()).level,
+            Level::Info
+        );
+        let ids: Vec<u64> = app.document.scene().entities.iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), 2);
+
+        assert_eq!(
+            execute(&mut app, parse(&format!("select {}", ids[0])).unwrap()).level,
+            Level::Info
+        );
+        assert_eq!(execute(&mut app, parse("copy").unwrap()).level, Level::Info);
+        assert_eq!(app.clipboard.len(), 1);
+        assert_eq!(
+            execute(&mut app, parse("duplicate").unwrap()).level,
+            Level::Info
+        );
+        assert_eq!(app.document.scene().entities.len(), 3);
+        let copy = app.document.selection()[0];
+        assert!(!ids.contains(&copy));
+
+        assert_eq!(execute(&mut app, parse("undo").unwrap()).level, Level::Info);
+        assert_eq!(app.document.scene().entities.len(), 2);
+        assert_eq!(execute(&mut app, parse("redo").unwrap()).level, Level::Info);
+        assert_eq!(app.document.scene().entities.len(), 3);
+
+        assert_eq!(
+            execute(&mut app, parse(&format!("select {copy}")).unwrap()).level,
+            Level::Info
+        );
+        assert_eq!(execute(&mut app, parse("cut").unwrap()).level, Level::Info);
+        assert_eq!(app.document.scene().entities.len(), 2);
+        assert_eq!(app.clipboard.len(), 1);
+        assert_eq!(
+            execute(&mut app, parse("paste").unwrap()).level,
+            Level::Info
+        );
+        assert_eq!(app.document.scene().entities.len(), 3);
+        let pasted = app.document.selection()[0];
+        assert!(!ids.contains(&pasted));
+
+        assert_eq!(
+            execute(
+                &mut app,
+                parse(&format!("parent {pasted} {}", ids[0])).unwrap()
+            )
+            .level,
+            Level::Info
+        );
+        assert_eq!(
+            app.document
+                .scene()
+                .entities
+                .iter()
+                .find(|entity| entity.id == pasted)
+                .and_then(|entity| entity.parent),
+            Some(ids[0])
+        );
+
+        assert_eq!(
+            execute(&mut app, parse(&format!("move {pasted} 0")).unwrap()).level,
+            Level::Info
+        );
+        assert_eq!(app.document.scene().entities[0].id, pasted);
+        assert_eq!(execute(&mut app, parse("undo").unwrap()).level, Level::Info);
+        assert_eq!(app.document.scene().entities[2].id, pasted);
+    }
+
+    #[test]
+    fn editing_commands_report_missing_targets_and_respect_play_lock() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        assert_eq!(
+            execute(&mut app, parse("copy").unwrap()).level,
+            Level::Error
+        );
+        assert_eq!(
+            execute(&mut app, parse("paste").unwrap()).level,
+            Level::Error
+        );
+        assert_eq!(
+            execute(&mut app, parse("undo").unwrap()).level,
+            Level::Error
+        );
+        assert_eq!(
+            execute(&mut app, parse("redo").unwrap()).level,
+            Level::Error
+        );
+        assert_eq!(
+            execute(&mut app, parse("parent 99 none").unwrap()).level,
+            Level::Error
+        );
+        assert_eq!(
+            execute(&mut app, parse("move 99 0").unwrap()).level,
+            Level::Error
+        );
+
+        app.play();
+        let locked = execute(&mut app, parse("duplicate").unwrap());
+        assert_eq!(locked.level, Level::Error);
+        assert!(locked.message.contains("simulación"), "{}", locked.message);
+        app.stop_play();
+    }
+
+    #[test]
     fn validation_export_writes_a_fresh_report_without_touching_the_scene() {
         let ctx = egui::Context::default();
         let unique = crate::guids::generate_guid(76);
@@ -795,6 +1138,11 @@ mod tests {
         let loaded = execute(&mut other, parse(&format!("load \"{path}\"")).unwrap());
         assert_eq!(loaded.level, Level::Info, "{}", loaded.message);
         assert_eq!(other.document.scene().entities.len(), 1);
+
+        let mut third = EditorApp::new(None, &ctx);
+        let opened = execute(&mut third, parse(&format!("open \"{path}\"")).unwrap());
+        assert_eq!(opened.level, Level::Info, "{}", opened.message);
+        assert_eq!(third.document.scene().entities.len(), 1);
         let _ = std::fs::remove_file(&target);
     }
 
