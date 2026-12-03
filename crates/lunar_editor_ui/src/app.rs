@@ -29,6 +29,7 @@ use crate::view3d::{Camera3D, Drag3D, ViewMode};
 pub(crate) enum PendingAction {
     New,
     Open(PathBuf),
+    Reload,
 }
 
 impl PendingAction {
@@ -36,6 +37,7 @@ impl PendingAction {
         match self {
             Self::New => "crear escena nueva".to_owned(),
             Self::Open(path) => format!("abrir {}", path.display()),
+            Self::Reload => "recargar la escena desde disco".to_owned(),
         }
     }
 }
@@ -809,6 +811,16 @@ impl EditorApp {
 
     /// Descarta la sesión de Play al cambiar de documento (E64).
     pub(crate) fn discard_preview_for_scene_change(&mut self, path: &Path) {
+        self.reset_preview_session();
+        let derived = crate::preview_io::import_path(path)
+            .to_string_lossy()
+            .into_owned();
+        self.remember_preview_path(derived);
+    }
+
+    /// Descarta el Play y la vista previa en memoria sin tocar la ruta de
+    /// replay; lo usa la recarga de la misma escena (E96, ADR-107).
+    pub(crate) fn reset_preview_session(&mut self) {
         self.play_state = PlayState::Stopped;
         self.preview_session = None;
         self.expected_preview_hash = None;
@@ -819,10 +831,6 @@ impl EditorApp {
         self.view3d_drag = Drag3D::None;
         self.play_time = 0.0;
         self.clear_preview_issues();
-        let derived = crate::preview_io::import_path(path)
-            .to_string_lossy()
-            .into_owned();
-        self.remember_preview_path(derived);
     }
 
     /// Edita un enlace como un único paso de undo, apareado con un comando

@@ -46,20 +46,8 @@ impl EditorApp {
         }
         match EditorDocument::load_from_path(&path) {
             Ok(document) => {
-                self.document = document;
-                self.selection_anchor = None;
-                self.path = path.clone();
-                self.path_text = path.to_string_lossy().into_owned();
                 self.discard_preview_for_scene_change(&path);
-                self.revision += 1;
-                self.load_scripts();
-                self.load_materials();
-                self.load_lights();
-                self.load_environment();
-                self.load_ui();
-                self.refresh_guids();
-                let (rewritten, broken) = self.rewrite_asset_paths();
-                let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
+                let suffix = self.install_document(document, &path);
                 self.set_status(format!("Abierta {path:?}{suffix}"));
                 self.remember(path);
             }
@@ -183,25 +171,64 @@ impl EditorApp {
         }
         match EditorDocument::load_from_path(&path) {
             Ok(document) => {
-                self.document = document;
-                self.selection_anchor = None;
-                self.path = path.clone();
-                self.path_text = path.to_string_lossy().into_owned();
                 self.discard_preview_for_scene_change(&path);
-                self.revision += 1;
-                self.load_scripts();
-                self.load_materials();
-                self.load_lights();
-                self.load_environment();
-                self.load_ui();
-                self.refresh_guids();
-                let (rewritten, broken) = self.rewrite_asset_paths();
-                let suffix = crate::guids::describe_guid_changes(rewritten, &broken);
+                let suffix = self.install_document(document, &path);
                 self.remember(path.clone());
                 Ok(format!("Abierta {path:?}{suffix}"))
             }
             Err(error) => Err(format!("No se pudo abrir {path:?}: {error}")),
         }
+    }
+
+    /// Sustituye el documento por la versión actual del disco sin abrir otra
+    /// ruta (E96, ADR-107). No escribe en recientes ni cambia la ruta de replay.
+    pub(crate) fn request_reload(&mut self) {
+        if !self.ensure_editable() {
+            return;
+        }
+        if self.document.is_dirty() {
+            self.pending_action = Some(PendingAction::Reload);
+            self.set_status("Confirma cómo guardar antes de recargar la escena");
+        } else {
+            self.reload_document();
+        }
+    }
+
+    /// Recarga la ruta actual; si la lectura falla, el documento no cambia.
+    pub(crate) fn reload_document(&mut self) -> bool {
+        let path = self.path.clone();
+        match EditorDocument::load_from_path(&path) {
+            Ok(document) => {
+                self.reset_preview_session();
+                let suffix = self.install_document(document, &path);
+                self.set_status(format!("Recargada {path:?}{suffix}"));
+                true
+            }
+            Err(error) => {
+                self.set_status(format!("No se pudo recargar {path:?}: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Instala un documento leído del disco: ruta, selección, revisión,
+    /// sidecars, GUIDs y rutas de assets. El llamador decide recientes y
+    /// ruta de replay (E96, ADR-107).
+    fn install_document(&mut self, document: EditorDocument, path: &Path) -> String {
+        self.document = document;
+        self.document.select(&[]);
+        self.selection_anchor = None;
+        self.path = path.to_path_buf();
+        self.path_text = path.to_string_lossy().into_owned();
+        self.revision += 1;
+        self.load_scripts();
+        self.load_materials();
+        self.load_lights();
+        self.load_environment();
+        self.load_ui();
+        self.refresh_guids();
+        let (rewritten, broken) = self.rewrite_asset_paths();
+        crate::guids::describe_guid_changes(rewritten, &broken)
     }
 
     pub(crate) fn save_and_continue(&mut self) {
@@ -224,6 +251,9 @@ impl EditorApp {
             match action {
                 PendingAction::New => self.new_document(),
                 PendingAction::Open(path) => self.open_path(path),
+                PendingAction::Reload => {
+                    self.reload_document();
+                }
             }
         }
     }
@@ -277,5 +307,108 @@ impl EditorApp {
         self.discard_preview_for_scene_change(Path::new("scene.json"));
         self.revision += 1;
         self.set_status("Escena nueva");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lunar_editor::EditorCommand;
+
+    fn temp_scene(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("lunar_reload_{}_{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root.join("escena.json")
+    }
+
+    fn scene_with_entity(path: &Path) {
+        let mut document = EditorDocument::new();
+        document
+            .apply(EditorCommand::CreateEntity {
+                id: 1,
+                name: Some("Desde disco".to_owned()),
+            })
+            .unwrap();
+        document.save_to_path(path).unwrap();
+    }
+
+    #[test]
+    fn reload_reads_the_scene_again_without_touching_recent() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let path = temp_scene("ok");
+        scene_with_entity(&path);
+        app.path = path.clone();
+        app.path_text = path.to_string_lossy().into_owned();
+        app.document = EditorDocument::new();
+        let recent = app.recent.clone();
+
+        assert!(app.reload_document());
+        assert_eq!(app.document.scene().entities.len(), 1);
+        assert_eq!(
+            app.document.scene().entities[0].name.as_deref(),
+            Some("Desde disco")
+        );
+        assert!(!app.document.is_dirty());
+        assert_eq!(app.recent, recent);
+        assert!(app.status_text().contains("Recargada"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn dirty_reload_asks_first_and_discard_uses_the_disk_copy() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let path = temp_scene("dirty");
+        scene_with_entity(&path);
+        app.path = path.clone();
+        app.path_text = path.to_string_lossy().into_owned();
+        app.document = EditorDocument::from_scene(lunar_scenes::Scene::new()).unwrap();
+        app.apply(EditorCommand::CreateEntity {
+            id: 7,
+            name: Some("Sin guardar".to_owned()),
+        });
+        assert!(app.document.is_dirty());
+
+        app.request_reload();
+        assert_eq!(app.pending_action, Some(PendingAction::Reload));
+        assert_eq!(app.document.scene().entities.len(), 1);
+
+        app.discard_and_continue();
+        assert_eq!(app.pending_action, None);
+        assert_eq!(app.document.scene().entities.len(), 1);
+        assert_eq!(
+            app.document.scene().entities[0].name.as_deref(),
+            Some("Desde disco")
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_reload_keeps_the_document_in_memory() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let path = temp_scene("missing");
+        app.path = path.clone();
+        app.document = EditorDocument::new();
+        app.apply(EditorCommand::CreateEntity {
+            id: 3,
+            name: Some("Intacta".to_owned()),
+        });
+        let before = app.document.scene().clone();
+
+        assert!(!app.reload_document());
+        assert_eq!(app.document.scene(), &before);
+        assert!(app.status_text().contains("No se pudo recargar"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_reload_pending_action_has_a_stable_label() {
+        assert_eq!(
+            PendingAction::Reload.label(),
+            "recargar la escena desde disco"
+        );
     }
 }

@@ -66,6 +66,11 @@ pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
                 ui.close();
             }
             ui.separator();
+            if ui.button("Recargar desde disco").clicked() {
+                app.request_reload();
+                ui.close();
+            }
+            ui.separator();
             if ui.button("Guardar").clicked() {
                 app.save();
                 ui.close();
