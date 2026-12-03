@@ -1225,6 +1225,49 @@ impl EditorApp {
         }
     }
 
+    /// Sustituye las instancias cuya estructura divergió de la plantilla (E92).
+    pub(crate) fn reconcile_prefab(&mut self, name: &str) {
+        if !self.ensure_editable() {
+            return;
+        }
+        let plan = crate::prefabs::reconcile(self.document.scene(), name);
+        if plan.replacements.is_empty() {
+            let message = if plan.skipped == 0 {
+                format!("Las instancias de «{name}» ya coinciden con la plantilla")
+            } else {
+                format!(
+                    "No se reconcilió ninguna instancia de «{name}»; {} ambigua(s)",
+                    plan.skipped
+                )
+            };
+            if plan.skipped == 0 {
+                self.set_status(message);
+            } else {
+                self.set_status_level(crate::status::Level::Warn, message);
+            }
+            return;
+        }
+        let replaced = plan.replacements.len();
+        let skipped = plan.skipped;
+        let history = self.document.undo_len();
+        self.apply(EditorCommand::ReconcilePrefab {
+            name: name.to_owned(),
+            replacements: plan.replacements,
+        });
+        if self.document.undo_len() > history {
+            let message = if skipped == 0 {
+                format!("Reconciliadas {replaced} instancia(s) de «{name}»")
+            } else {
+                format!("Reconciliadas {replaced} instancia(s) de «{name}»; {skipped} omitida(s)")
+            };
+            if skipped == 0 {
+                self.set_status(message);
+            } else {
+                self.set_status_level(crate::status::Level::Warn, message);
+            }
+        }
+    }
+
     /// Borra una plantilla y deja las instancias como entidades normales (E15).
     pub(crate) fn delete_prefab(&mut self, name: &str) {
         if !self.ensure_editable() {
@@ -2738,6 +2781,72 @@ mod tests {
     }
 
     #[test]
+    fn reconciling_a_prefab_repairs_divergent_instances() {
+        let mut app = app_with_prefab();
+        app.prefab_instance_count = 2;
+        app.instantiate_prefab("base");
+        app.document
+            .apply(EditorCommand::SetTransform {
+                id: 2,
+                transform: Transform {
+                    translation: [5.0, 0.0, 0.0],
+                    ..Transform::default()
+                },
+            })
+            .expect("move instance");
+        app.document
+            .apply(EditorCommand::CreateEntity {
+                id: 4,
+                name: Some("Extra".to_owned()),
+            })
+            .expect("extra");
+        app.document
+            .apply(EditorCommand::SetParent {
+                id: 4,
+                parent: Some(2),
+            })
+            .expect("parent extra");
+        let before = app.document.scene().clone();
+        let history = app.document.undo_len();
+
+        app.reconcile_prefab("base");
+
+        assert_eq!(app.document.undo_len(), history + 1);
+        let ids: Vec<u64> = app
+            .document
+            .scene()
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect();
+        assert_eq!(ids, vec![1, 3, 5]);
+        let repaired = app
+            .document
+            .scene()
+            .entities
+            .iter()
+            .find(|entity| entity.id == 5)
+            .expect("instancia reconciliada");
+        assert_eq!(repaired.transform.translation, [5.0, 0.0, 0.0]);
+        assert!(app.status.contains("Reconciliadas 1 instancia(s)"));
+
+        assert!(app.document.undo());
+        assert_eq!(app.document.scene(), &before);
+    }
+
+    #[test]
+    fn reconciling_a_consistent_prefab_changes_nothing() {
+        let mut app = app_with_prefab();
+        app.instantiate_prefab("base");
+        let history = app.document.undo_len();
+
+        app.reconcile_prefab("base");
+
+        assert_eq!(app.document.undo_len(), history);
+        assert!(app.status.contains("ya coinciden"));
+    }
+
+    #[test]
     fn an_unknown_prefab_cannot_be_instantiated() {
         let mut app = app_with_prefab();
         let history = app.document.undo_len();
@@ -2787,6 +2896,7 @@ mod tests {
         app.instantiate_prefab("base");
         app.apply_prefab("base");
         app.update_prefab("base");
+        app.reconcile_prefab("base");
         app.delete_prefab("base");
 
         assert_eq!(app.document.undo_len(), history);

@@ -30,6 +30,10 @@ pub enum EditorError {
     ComponentIndex { id: u64, index: usize },
     /// El componente señalado no es un sprite y no tiene clips (ADR-060).
     NotSprite { id: u64, index: usize },
+    /// La entidad no es una raíz de instancia del prefab indicado (E92).
+    NotPrefabInstance { id: u64, name: String },
+    /// Un reemplazo de prefab no tiene una estructura válida (E92).
+    InvalidPrefabReplacement(String),
 }
 
 impl fmt::Display for EditorError {
@@ -46,6 +50,12 @@ impl fmt::Display for EditorError {
                     "el componente {index} de la entidad {id} no es un sprite"
                 )
             }
+            Self::NotPrefabInstance { id, name } => {
+                write!(f, "la entidad {id} no es una instancia de «{name}»")
+            }
+            Self::InvalidPrefabReplacement(reason) => {
+                write!(f, "reemplazo de prefab inválido: {reason}")
+            }
         }
     }
 }
@@ -56,6 +66,15 @@ impl From<SceneError> for EditorError {
     fn from(error: SceneError) -> Self {
         Self::Scene(error)
     }
+}
+
+/// Sustitución completa de una instancia de prefab (E92, ADR-102).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrefabReplacement {
+    /// Raíz antigua que se retira; identifica el grupo sustituido.
+    pub root: u64,
+    /// Entidades ya remapeadas con ids nuevos, con la raíz primero.
+    pub entities: Vec<SceneEntity>,
 }
 
 /// Operación visible del editor. Todas pasan por [`EditorDocument::apply`].
@@ -137,6 +156,12 @@ pub enum EditorCommand {
         name: String,
         entities: Vec<SceneEntity>,
     },
+    /// Sustituye instancias estructuralmente divergentes por la plantilla
+    /// (E92, ADR-102), conservando solo la traslación de cada raíz.
+    ReconcilePrefab {
+        name: String,
+        replacements: Vec<PrefabReplacement>,
+    },
     /// Marca un cambio en los sidecars de material del editor (E47). No toca
     /// la escena: existe solo para que el historial y el undo cubran también
     /// los ficheros que viven fuera del JSON v2.
@@ -175,6 +200,7 @@ impl EditorCommand {
             Self::SetTransforms { .. } => "Mover entidades",
             Self::ApplyPrefab { .. } => "Propagar plantilla",
             Self::UpdatePrefab { .. } => "Actualizar plantilla",
+            Self::ReconcilePrefab { .. } => "Reconciliar plantilla",
             Self::MaterialEdit => "Editar material",
             Self::LightEdit => "Editar luz",
             Self::EnvironmentEdit => "Editar entorno",
@@ -702,10 +728,238 @@ fn mutate(
             }
             prefab.entities = entities.clone();
         }
+        EditorCommand::ReconcilePrefab { name, replacements } => {
+            reconcile_prefab(scene, name, replacements)?;
+        }
         EditorCommand::MaterialEdit => {}
         EditorCommand::LightEdit => {}
         EditorCommand::EnvironmentEdit => {}
         EditorCommand::UiEdit => {}
+    }
+    Ok(())
+}
+
+fn prefab_ref_matches(component: &Component, name: &str) -> bool {
+    matches!(component, Component::PrefabRef { name: found } if found == name)
+}
+
+fn prefab_instance_roots(scene: &Scene, name: &str) -> Vec<u64> {
+    scene
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity
+                .components
+                .iter()
+                .any(|component| prefab_ref_matches(component, name))
+        })
+        .map(|entity| entity.id)
+        .collect()
+}
+
+/// Recorre una instancia sin atravesar otras raíces del mismo prefab. Devuelve
+/// también si encuentra un ciclo o una raíz anidada, que la reconciliación
+/// trata como ambigua (E92).
+fn prefab_instance_group(scene: &Scene, root: u64, roots: &[u64]) -> (Vec<u64>, bool) {
+    fn walk(
+        scene: &Scene,
+        root: u64,
+        id: u64,
+        roots: &[u64],
+        out: &mut Vec<u64>,
+        cycle: &mut bool,
+    ) {
+        if out.contains(&id) {
+            *cycle = true;
+            return;
+        }
+        out.push(id);
+        for entity in &scene.entities {
+            if entity.parent == Some(id) && entity.id != root && !roots.contains(&entity.id) {
+                walk(scene, root, entity.id, roots, out, cycle);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut cycle = false;
+    walk(scene, root, root, roots, &mut out, &mut cycle);
+    let nested = scene.entities.iter().any(|entity| {
+        entity.id != root
+            && roots.contains(&entity.id)
+            && entity.parent.is_some_and(|parent| out.contains(&parent))
+    });
+    (out, cycle || nested)
+}
+
+fn valid_replacement_structure(
+    replacement: &PrefabReplacement,
+    name: &str,
+) -> Result<u64, EditorError> {
+    if replacement.entities.is_empty() {
+        return Err(EditorError::InvalidPrefabReplacement(
+            "el reemplazo no contiene entidades".to_owned(),
+        ));
+    }
+    let mut ids = HashSet::with_capacity(replacement.entities.len());
+    let mut roots = 0;
+    for entity in &replacement.entities {
+        if !ids.insert(entity.id) {
+            return Err(SceneError::DuplicateEntity(entity.id).into());
+        }
+        match entity.parent {
+            None => roots += 1,
+            Some(parent) if !replacement.entities.iter().any(|other| other.id == parent) => {
+                return Err(EditorError::InvalidPrefabReplacement(format!(
+                    "el padre {parent} de {} no está en el reemplazo",
+                    entity.id
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    if roots != 1 {
+        return Err(EditorError::InvalidPrefabReplacement(format!(
+            "se esperaba una sola raíz y hay {roots}"
+        )));
+    }
+    let new_root = replacement
+        .entities
+        .iter()
+        .find(|entity| entity.parent.is_none())
+        .map(|entity| entity.id)
+        .ok_or_else(|| EditorError::InvalidPrefabReplacement("falta la raíz nueva".to_owned()))?;
+    let root = replacement
+        .entities
+        .iter()
+        .find(|entity| entity.id == new_root)
+        .expect("la raíz encontrada existe");
+    if !root
+        .components
+        .iter()
+        .any(|component| prefab_ref_matches(component, name))
+    {
+        return Err(EditorError::InvalidPrefabReplacement(format!(
+            "la raíz {new_root} no conserva PrefabRef «{name}»"
+        )));
+    }
+    // Un ciclo local dejaría una jerarquía inválida aunque todos los padres
+    // existan; se detecta antes de tocar la escena.
+    for entity in &replacement.entities {
+        let mut seen = HashSet::new();
+        let mut current = entity.id;
+        while let Some(parent) = replacement
+            .entities
+            .iter()
+            .find(|candidate| candidate.id == current)
+            .and_then(|candidate| candidate.parent)
+        {
+            if !seen.insert(current) {
+                return Err(EditorError::InvalidPrefabReplacement(
+                    "la jerarquía del reemplazo tiene un ciclo".to_owned(),
+                ));
+            }
+            current = parent;
+        }
+    }
+    Ok(new_root)
+}
+
+fn reconcile_prefab(
+    scene: &mut Scene,
+    name: &str,
+    replacements: &[PrefabReplacement],
+) -> Result<(), EditorError> {
+    let prefab = scene
+        .prefabs
+        .iter()
+        .find(|prefab| prefab.name == name)
+        .ok_or_else(|| SceneError::UnknownPrefab(name.to_owned()))?;
+    if replacements.is_empty() {
+        return Err(EditorError::InvalidPrefabReplacement(
+            "no hay instancias que sustituir".to_owned(),
+        ));
+    }
+    let roots = prefab_instance_roots(scene, name);
+    let mut old_ids = HashSet::new();
+    let mut seen_roots = HashSet::new();
+    let mut groups = Vec::with_capacity(replacements.len());
+    for replacement in replacements {
+        if !seen_roots.insert(replacement.root) {
+            return Err(SceneError::DuplicateEntity(replacement.root).into());
+        }
+        let instance = scene
+            .entities
+            .iter()
+            .find(|entity| entity.id == replacement.root)
+            .ok_or(EditorError::UnknownEntity(replacement.root))?;
+        if !instance
+            .components
+            .iter()
+            .any(|component| prefab_ref_matches(component, name))
+        {
+            return Err(EditorError::NotPrefabInstance {
+                id: replacement.root,
+                name: name.to_owned(),
+            });
+        }
+        if replacement.entities.len() != prefab.entities.len() {
+            return Err(EditorError::InvalidPrefabReplacement(format!(
+                "la instancia {} debe traer {} entidad(es)",
+                replacement.root,
+                prefab.entities.len()
+            )));
+        }
+        let new_root = valid_replacement_structure(replacement, name)?;
+        let (group, ambiguous) = prefab_instance_group(scene, replacement.root, &roots);
+        if ambiguous {
+            return Err(EditorError::InvalidPrefabReplacement(format!(
+                "la instancia {} es ambigua",
+                replacement.root
+            )));
+        }
+        let mut group_seen = HashSet::new();
+        for id in &group {
+            if !group_seen.insert(*id) || !old_ids.insert(*id) {
+                return Err(SceneError::DuplicateEntity(*id).into());
+            }
+        }
+        groups.push((group, replacement, new_root));
+    }
+
+    let mut new_ids = HashSet::new();
+    for (_, replacement, _) in &groups {
+        for entity in &replacement.entities {
+            if !new_ids.insert(entity.id) {
+                return Err(SceneError::DuplicateEntity(entity.id).into());
+            }
+            // Los ids del reemplazo son siempre nuevos: reutilizar el de una
+            // entidad existente, aunque se vaya a retirar, dejaría remapeos
+            // encadenados y padres ambiguos.
+            if scene
+                .entities
+                .iter()
+                .any(|existing| existing.id == entity.id)
+            {
+                return Err(SceneError::DuplicateEntity(entity.id).into());
+            }
+        }
+    }
+
+    scene
+        .entities
+        .retain(|entity| !old_ids.contains(&entity.id));
+    let mut parent_map = std::collections::HashMap::new();
+    for (_group, replacement, new_root) in &groups {
+        parent_map.insert(replacement.root, *new_root);
+        scene.entities.extend(replacement.entities.iter().cloned());
+    }
+    for entity in &mut scene.entities {
+        if let Some(parent) = entity.parent
+            && let Some(new_parent) = parent_map.get(&parent)
+        {
+            entity.parent = Some(*new_parent);
+        }
     }
     Ok(())
 }
@@ -2033,6 +2287,173 @@ mod tests {
         assert_eq!(document.undo_len(), history + 1);
         assert!(document.undo());
         assert_eq!(document.scene(), &before);
+    }
+
+    #[test]
+    fn reconciling_a_prefab_replaces_only_the_given_instances() {
+        let mut template_root = SceneEntity::new(10);
+        template_root.name = Some("Raíz".to_owned());
+        let mut template_child = SceneEntity::new(11);
+        template_child.parent = Some(10);
+        let mut scene = Scene::new();
+        scene.prefabs.push(Prefab {
+            name: "enemigo".to_owned(),
+            entities: vec![template_root, template_child],
+        });
+
+        let mut good_root = SceneEntity::new(1);
+        good_root.components.push(Component::PrefabRef {
+            name: "enemigo".to_owned(),
+        });
+        let mut good_child = SceneEntity::new(2);
+        good_child.parent = Some(1);
+        let mut bad_root = SceneEntity::new(3);
+        bad_root.components.push(Component::PrefabRef {
+            name: "enemigo".to_owned(),
+        });
+        bad_root.transform.translation = [7.0, 0.0, 0.0];
+        let mut bad_child = SceneEntity::new(4);
+        bad_child.parent = Some(3);
+        let mut extra = SceneEntity::new(5);
+        extra.parent = Some(3);
+        let mut outsider = SceneEntity::new(9);
+        outsider.name = Some("Suelo".to_owned());
+        scene
+            .entities
+            .extend([good_root, good_child, bad_root, bad_child, extra, outsider]);
+        let mut document = EditorDocument::from_scene(scene).expect("scene valid");
+        let before = document.scene().clone();
+        let history = document.undo_len();
+
+        let mut new_root = SceneEntity::new(20);
+        new_root.components.push(Component::PrefabRef {
+            name: "enemigo".to_owned(),
+        });
+        new_root.transform.translation = [7.0, 0.0, 0.0];
+        let mut new_child = SceneEntity::new(21);
+        new_child.parent = Some(20);
+        let replacement = PrefabReplacement {
+            root: 3,
+            entities: vec![new_root, new_child],
+        };
+
+        assert_eq!(
+            document.apply(EditorCommand::ReconcilePrefab {
+                name: "desconocida".to_owned(),
+                replacements: vec![replacement.clone()],
+            }),
+            Err(SceneError::UnknownPrefab("desconocida".to_owned()).into())
+        );
+        assert_eq!(document.scene(), &before);
+        assert_eq!(document.undo_len(), history);
+
+        assert_eq!(
+            document.apply(EditorCommand::ReconcilePrefab {
+                name: "enemigo".to_owned(),
+                replacements: vec![PrefabReplacement {
+                    root: 9,
+                    entities: replacement.entities.clone(),
+                }],
+            }),
+            Err(EditorError::NotPrefabInstance {
+                id: 9,
+                name: "enemigo".to_owned(),
+            })
+        );
+        assert_eq!(document.scene(), &before);
+
+        assert_eq!(
+            document.apply(EditorCommand::ReconcilePrefab {
+                name: "enemigo".to_owned(),
+                replacements: vec![PrefabReplacement {
+                    root: 3,
+                    entities: vec![replacement.entities[0].clone()],
+                }],
+            }),
+            Err(EditorError::InvalidPrefabReplacement(
+                "la instancia 3 debe traer 2 entidad(es)".to_owned(),
+            ))
+        );
+        assert_eq!(document.scene(), &before);
+
+        let mut colliding_root = SceneEntity::new(1);
+        colliding_root.components.push(Component::PrefabRef {
+            name: "enemigo".to_owned(),
+        });
+        let mut colliding_child = SceneEntity::new(21);
+        colliding_child.parent = Some(1);
+        assert_eq!(
+            document.apply(EditorCommand::ReconcilePrefab {
+                name: "enemigo".to_owned(),
+                replacements: vec![PrefabReplacement {
+                    root: 3,
+                    entities: vec![colliding_root, colliding_child],
+                }],
+            }),
+            Err(SceneError::DuplicateEntity(1).into())
+        );
+        assert_eq!(document.scene(), &before);
+
+        document
+            .apply(EditorCommand::ReconcilePrefab {
+                name: "enemigo".to_owned(),
+                replacements: vec![replacement],
+            })
+            .expect("reconcile");
+        assert_eq!(
+            document.undo_labels().last().map(String::as_str),
+            Some("Reconciliar plantilla")
+        );
+        let ids: Vec<u64> = document
+            .scene()
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect();
+        assert_eq!(ids, vec![1, 2, 9, 20, 21]);
+        assert_eq!(
+            document
+                .scene()
+                .entities
+                .iter()
+                .find(|entity| entity.id == 20)
+                .map(|entity| entity.transform.translation),
+            Some([7.0, 0.0, 0.0])
+        );
+        assert_eq!(document.undo_len(), history + 1);
+
+        assert!(document.undo());
+        assert_eq!(document.scene(), &before);
+    }
+
+    #[test]
+    fn nested_instances_of_the_same_prefab_are_rejected_by_the_schema() {
+        let mut template_root = SceneEntity::new(10);
+        template_root.components.push(Component::PrefabRef {
+            name: "enemigo".to_owned(),
+        });
+        let mut scene = Scene::new();
+        scene.prefabs.push(Prefab {
+            name: "enemigo".to_owned(),
+            entities: vec![template_root],
+        });
+        let mut outer = SceneEntity::new(1);
+        outer.components.push(Component::PrefabRef {
+            name: "enemigo".to_owned(),
+        });
+        let mut inner = SceneEntity::new(2);
+        inner.parent = Some(1);
+        inner.components.push(Component::PrefabRef {
+            name: "enemigo".to_owned(),
+        });
+        scene.entities.extend([outer, inner]);
+        let Err(error) = EditorDocument::from_scene(scene) else {
+            panic!("la escena anidada debería ser inválida");
+        };
+        assert_eq!(
+            error,
+            EditorError::Scene(SceneError::PrefabCycle("enemigo".to_owned()))
+        );
     }
 
     #[test]

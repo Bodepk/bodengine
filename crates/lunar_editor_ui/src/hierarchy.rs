@@ -212,6 +212,10 @@ pub(crate) fn hierarchy_ui(app: &mut EditorApp, ui: &mut Ui) {
                             app.update_prefab(&name);
                             ui.close();
                         }
+                        if ui.button("Reconciliar").clicked() {
+                            app.reconcile_prefab(&name);
+                            ui.close();
+                        }
                         if ui.button("×").clicked() {
                             app.delete_prefab(&name);
                             ui.close();

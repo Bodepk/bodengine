@@ -4,6 +4,7 @@
 //! se van a insertar. Ninguna función muta la escena: las mutaciones pasan por
 //! `EditorDocument::apply` a través de `EditorApp`.
 
+use lunar_editor::PrefabReplacement;
 use lunar_scenes::{Component, Scene, SceneEntity, Transform};
 
 use crate::helpers::next_entity_id;
@@ -171,6 +172,164 @@ pub(crate) fn propagate(scene: &Scene, name: &str) -> PrefabChanges {
         }
     }
     changes
+}
+
+/// Plan de reconciliación estructural de instancias divergentes (E92, ADR-102).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Reconciliation {
+    pub(crate) replacements: Vec<PrefabReplacement>,
+    /// Instancias ambiguas que no se pueden sustituir con seguridad.
+    pub(crate) skipped: usize,
+}
+
+/// Sustituye las instancias cuya jerarquía no coincide con la plantilla.
+///
+/// Una instancia que ya coincide no se toca. Las raíces anidadas del mismo
+/// prefab, los ciclos, los ids repetidos y las plantillas ambiguas se omiten y
+/// se cuentan en `skipped`. Las sustituciones usan ids nuevos y conservan solo
+/// la traslación de la raíz; el resto sale de la plantilla.
+#[must_use]
+pub(crate) fn reconcile(scene: &Scene, name: &str) -> Reconciliation {
+    let Some(prefab) = scene.prefabs.iter().find(|prefab| prefab.name == name) else {
+        return Reconciliation::default();
+    };
+    let template = prefab.entities.clone();
+    let roots: Vec<u64> = scene
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.components.iter().any(|component| {
+                matches!(component, Component::PrefabRef { name: found } if found == name)
+            })
+        })
+        .map(|entity| entity.id)
+        .collect();
+    let mut result = Reconciliation::default();
+    if template.is_empty() || roots.is_empty() {
+        return result;
+    }
+    let mut template_ids = std::collections::HashSet::with_capacity(template.len());
+    let template_unique = template.iter().all(|entity| template_ids.insert(entity.id));
+    let template_roots = template
+        .iter()
+        .filter(|entity| entity.parent.is_none())
+        .count();
+    if !template_unique || template_roots != 1 {
+        result.skipped = roots.len();
+        return result;
+    }
+    let mut id_counts = std::collections::HashMap::new();
+    for entity in &scene.entities {
+        *id_counts.entry(entity.id).or_insert(0usize) += 1;
+    }
+
+    let mut next = next_entity_id(scene);
+    for root in &roots {
+        let (group, ambiguous) = reconcile_group(scene, *root, &roots);
+        let duplicated = group
+            .iter()
+            .any(|id| id_counts.get(id).copied().unwrap_or(0) > 1);
+        if ambiguous || duplicated {
+            result.skipped += 1;
+            continue;
+        }
+        if group_matches_template(scene, &group, &template) {
+            continue;
+        }
+        let Some(mut entities) = scene.instantiate_prefab(name, next) else {
+            result.skipped += 1;
+            continue;
+        };
+        next = entities
+            .iter()
+            .map(|entity| entity.id)
+            .max()
+            .unwrap_or(next)
+            .saturating_add(1);
+        let translation = scene
+            .entities
+            .iter()
+            .find(|entity| entity.id == *root)
+            .map_or([0.0; 3], |entity| entity.transform.translation);
+        let Some(new_root) = entities.iter_mut().find(|entity| entity.parent.is_none()) else {
+            result.skipped += 1;
+            continue;
+        };
+        new_root.transform.translation = translation;
+        if let Some(slot) = new_root
+            .components
+            .iter_mut()
+            .find(|component| matches!(component, Component::PrefabRef { .. }))
+        {
+            *slot = Component::PrefabRef {
+                name: name.to_owned(),
+            };
+        } else {
+            new_root.components.push(Component::PrefabRef {
+                name: name.to_owned(),
+            });
+        }
+        result.replacements.push(PrefabReplacement {
+            root: *root,
+            entities,
+        });
+    }
+    result
+}
+
+fn reconcile_group(scene: &Scene, root: u64, roots: &[u64]) -> (Vec<u64>, bool) {
+    fn walk(
+        scene: &Scene,
+        root: u64,
+        id: u64,
+        roots: &[u64],
+        out: &mut Vec<u64>,
+        cycle: &mut bool,
+    ) {
+        if out.contains(&id) {
+            *cycle = true;
+            return;
+        }
+        out.push(id);
+        for entity in &scene.entities {
+            if entity.parent == Some(id) && entity.id != root && !roots.contains(&entity.id) {
+                walk(scene, root, entity.id, roots, out, cycle);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut cycle = false;
+    walk(scene, root, root, roots, &mut out, &mut cycle);
+    let nested = scene.entities.iter().any(|entity| {
+        entity.id != root
+            && roots.contains(&entity.id)
+            && entity.parent.is_some_and(|parent| out.contains(&parent))
+    });
+    (out, cycle || nested)
+}
+
+fn group_matches_template(scene: &Scene, group: &[u64], template: &[SceneEntity]) -> bool {
+    if group.len() != template.len() {
+        return false;
+    }
+    let index_of: std::collections::HashMap<u64, usize> = group
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (*id, index))
+        .collect();
+    group.iter().enumerate().all(|(index, id)| {
+        let Some(entity) = scene.entities.iter().find(|entity| entity.id == *id) else {
+            return false;
+        };
+        let parent_index = entity
+            .parent
+            .and_then(|parent| index_of.get(&parent).copied());
+        let template_parent = template[index]
+            .parent
+            .and_then(|parent| template.iter().position(|entity| entity.id == parent));
+        parent_index == template_parent
+    })
 }
 
 /// Copia de la selección, con sus descendientes, lista para sustituir una
@@ -414,6 +573,75 @@ mod tests {
                 volume: 0.5,
                 autoplay: false,
             }]
+        );
+    }
+
+    #[test]
+    fn reconciling_replaces_only_divergent_instances_and_keeps_root_translation() {
+        let mut scene = scene_with_prefab();
+        let mut instances = instantiate(&scene, "arbol", 2);
+        let first_root = instances[0].id;
+        let second_root = instances[2].id;
+        instances[0].transform.translation = [9.0, 0.0, 0.0];
+        let mut extra = SceneEntity::new(99);
+        extra.parent = Some(first_root);
+        instances.push(extra);
+        scene.entities.extend(instances);
+
+        let plan = reconcile(&scene, "arbol");
+
+        assert_eq!(plan.skipped, 0);
+        assert_eq!(plan.replacements.len(), 1);
+        let replacement = &plan.replacements[0];
+        assert_eq!(replacement.root, first_root);
+        assert_eq!(replacement.entities.len(), 2);
+        let new_root = replacement
+            .entities
+            .iter()
+            .find(|entity| entity.parent.is_none())
+            .expect("raíz nueva");
+        assert_eq!(new_root.transform.translation, [9.0, 0.0, 0.0]);
+        assert!(new_root.components.iter().any(|component| {
+            matches!(component, Component::PrefabRef { name } if name == "arbol")
+        }));
+        assert!(
+            replacement
+                .entities
+                .iter()
+                .all(|entity| entity.id > second_root)
+        );
+    }
+
+    #[test]
+    fn a_consistent_prefab_needs_no_reconciliation() {
+        let mut scene = scene_with_prefab();
+        let instances = instantiate(&scene, "arbol", 2);
+        scene.entities.extend(instances);
+
+        assert_eq!(reconcile(&scene, "arbol"), Reconciliation::default());
+        assert_eq!(reconcile(&scene, "inexistente"), Reconciliation::default());
+    }
+
+    #[test]
+    fn nested_roots_of_the_same_prefab_are_counted_as_ambiguous() {
+        let mut scene = scene_with_prefab();
+        let mut instances = instantiate(&scene, "arbol", 1);
+        let outer_root = instances[0].id;
+        let mut nested = SceneEntity::new(50);
+        nested.parent = Some(outer_root);
+        nested.components.push(Component::PrefabRef {
+            name: "arbol".to_owned(),
+        });
+        instances.push(nested);
+        scene.entities.extend(instances);
+
+        let plan = reconcile(&scene, "arbol");
+
+        assert!(plan.skipped >= 1);
+        assert!(
+            plan.replacements
+                .iter()
+                .all(|replacement| replacement.root != outer_root)
         );
     }
 }
