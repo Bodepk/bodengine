@@ -175,6 +175,9 @@ pub(crate) struct EditorApp {
     pub(crate) window_maximized: bool,
     /// Última combinación de filtros persistida (E89, ADR-099).
     pub(crate) persisted_filters: (crate::validation::ValidationFilter, String),
+    /// Última combinación de clip y tiempo escrita en `settings.txt`
+    /// (E94, ADR-105).
+    pub(crate) persisted_timeline: (usize, f32),
     pub(crate) view3d_drag: Drag3D,
     pub(crate) view_center: [f32; 2],
     pub(crate) zoom: f32,
@@ -275,7 +278,11 @@ impl EditorApp {
             validation_filter: settings.validation_filter.clone(),
             preview_issues: Vec::new(),
             show_timeline: settings.show_timeline,
-            timeline_state: crate::timeline::TimelineState::default(),
+            timeline_state: crate::timeline::TimelineState {
+                clip: settings.timeline_clip,
+                elapsed: settings.timeline_elapsed,
+                ..crate::timeline::TimelineState::default()
+            },
             start_time,
             assets,
             guid_index,
@@ -338,6 +345,7 @@ impl EditorApp {
                 settings.validation_filter.clone(),
                 settings.hierarchy_query.clone(),
             ),
+            persisted_timeline: (settings.timeline_clip, settings.timeline_elapsed),
             view3d_drag: Drag3D::default(),
             view_center: settings.center,
             zoom: settings.zoom,

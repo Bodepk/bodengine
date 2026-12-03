@@ -11,7 +11,8 @@ use lunar_scenes::{AnimationClip, Component, Scene, SpriteMeta};
 
 use crate::app::EditorApp;
 
-/// Estado de la ventana de timeline. No se persiste (ADR-042).
+/// Estado de la ventana de timeline. El clip y el tiempo se persisten al
+/// pausar (E94, ADR-105); la reproducción y el borrador son transitorios.
 #[derive(Debug, Clone)]
 pub(crate) struct TimelineState {
     pub(crate) clip: usize,

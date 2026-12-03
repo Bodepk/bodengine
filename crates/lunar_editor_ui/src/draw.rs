@@ -189,7 +189,13 @@ impl EditorApp {
         }
         let window_changed = crate::settings::sync_window_state(self, &ctx);
         let filters_changed = crate::settings::sync_filter_state(self);
-        if sizes_changed || window_changed || filters_changed || self.sync_window_flags() {
+        let timeline_changed = crate::settings::sync_timeline_state(self);
+        if sizes_changed
+            || window_changed
+            || filters_changed
+            || timeline_changed
+            || self.sync_window_flags()
+        {
             self.save_settings();
         }
     }

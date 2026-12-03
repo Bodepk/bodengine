@@ -62,6 +62,9 @@ pub(crate) struct EditorSettings {
     /// Filtros de validación y búsqueda de jerarquía (E89, ADR-099).
     pub(crate) validation_filter: ValidationFilter,
     pub(crate) hierarchy_query: String,
+    /// Clip y tiempo de la timeline (E94, ADR-105).
+    pub(crate) timeline_clip: usize,
+    pub(crate) timeline_elapsed: f32,
 }
 
 impl Default for EditorSettings {
@@ -95,6 +98,8 @@ impl Default for EditorSettings {
             window_maximized: false,
             validation_filter: ValidationFilter::default(),
             hierarchy_query: String::new(),
+            timeline_clip: 0,
+            timeline_elapsed: 0.0,
         }
     }
 }
@@ -149,7 +154,8 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
          window_maximized={window_maximized}\n{window_position}\
          validation_errors={validation_errors}\nvalidation_warnings={validation_warnings}\n\
          validation_query={validation_query}\nvalidation_category={validation_category}\n\
-         hierarchy_query={hierarchy_query}\n",
+         hierarchy_query={hierarchy_query}\ntimeline_clip={timeline_clip}\n\
+         timeline_elapsed={timeline_elapsed}\n",
         center_x = settings.center[0],
         center_y = settings.center[1],
         zoom = settings.zoom,
@@ -178,6 +184,8 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         window_maximized = settings.window_maximized,
         validation_errors = settings.validation_filter.errors,
         validation_warnings = settings.validation_filter.warnings,
+        timeline_clip = settings.timeline_clip,
+        timeline_elapsed = settings.timeline_elapsed,
     )
 }
 
@@ -352,6 +360,16 @@ pub(crate) fn decode(contents: &str) -> EditorSettings {
                 };
             }
             "hierarchy_query" => settings.hierarchy_query = value.replace(['\r', '\n'], ""),
+            "timeline_clip" => {
+                if let Ok(clip) = value.parse::<usize>() {
+                    settings.timeline_clip = clip;
+                }
+            }
+            "timeline_elapsed" => {
+                if let Some(number) = finite(value).filter(|number| *number >= 0.0) {
+                    settings.timeline_elapsed = number;
+                }
+            }
             _ => {}
         }
     }
@@ -434,6 +452,10 @@ pub(crate) fn snapshot(app: &EditorApp) -> EditorSettings {
         window_maximized: app.window_maximized,
         validation_filter: app.validation_filter.clone(),
         hierarchy_query: app.hierarchy_query.clone(),
+        // Si la timeline reproduce, se conserva la última combinación guardada
+        // para no escribir el reloj en cada frame (E94, ADR-105).
+        timeline_clip: app.persisted_timeline.0,
+        timeline_elapsed: app.persisted_timeline.1,
     }
 }
 
@@ -511,6 +533,20 @@ pub(crate) fn sync_filter_state(app: &mut EditorApp) -> bool {
     true
 }
 
+/// Detecta cambios del clip o del tiempo de la timeline que deban escribirse
+/// en `settings.txt` (E94, ADR-105). Mientras reproduce no se guarda nada.
+pub(crate) fn sync_timeline_state(app: &mut EditorApp) -> bool {
+    let current = (app.timeline_state.clip, app.timeline_state.elapsed);
+    if app.persisted_timeline == current {
+        return false;
+    }
+    if app.timeline_state.playing || !app.timeline_state.elapsed.is_finite() {
+        return false;
+    }
+    app.persisted_timeline = current;
+    true
+}
+
 /// Persiste las preferencias actuales sin alterar el estado del editor (E79).
 pub(crate) fn save_from(app: &EditorApp) {
     let _ = save(&snapshot(app));
@@ -570,6 +606,52 @@ mod tests {
             ..EditorSettings::default()
         };
         assert_eq!(decode(&encode(&settings)), settings);
+    }
+
+    #[test]
+    fn timeline_state_round_trips_and_rejects_invalid_values() {
+        let settings = EditorSettings {
+            timeline_clip: 3,
+            timeline_elapsed: 1.25,
+            ..EditorSettings::default()
+        };
+        assert_eq!(decode(&encode(&settings)), settings);
+        let decoded = decode("timeline_clip=nope\ntimeline_elapsed=-4");
+        assert_eq!((decoded.timeline_clip, decoded.timeline_elapsed), (0, 0.0));
+        let decoded = decode("timeline_clip=2\ntimeline_elapsed=NaN");
+        assert_eq!((decoded.timeline_clip, decoded.timeline_elapsed), (2, 0.0));
+    }
+
+    #[test]
+    fn timeline_sync_waits_for_pause_and_reports_real_changes() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.persisted_timeline = (0, 0.0);
+        app.timeline_state.clip = 1;
+        app.timeline_state.elapsed = 0.5;
+        app.timeline_state.playing = true;
+        assert!(!sync_timeline_state(&mut app));
+        assert_eq!(app.persisted_timeline, (0, 0.0));
+        app.timeline_state.playing = false;
+        assert!(sync_timeline_state(&mut app));
+        assert_eq!(app.persisted_timeline, (1, 0.5));
+        assert!(!sync_timeline_state(&mut app));
+    }
+
+    #[test]
+    fn snapshot_keeps_the_saved_timeline_while_playing() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.persisted_timeline = (2, 3.0);
+        app.timeline_state = crate::timeline::TimelineState {
+            clip: 4,
+            elapsed: 9.0,
+            playing: true,
+            ..crate::timeline::TimelineState::default()
+        };
+        let settings = snapshot(&app);
+        assert_eq!(settings.timeline_clip, 2);
+        assert_eq!(settings.timeline_elapsed, 3.0);
     }
 
     #[test]
