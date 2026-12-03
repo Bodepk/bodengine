@@ -5,7 +5,7 @@
 //! de [`TimelineState`], pero toda escritura en la escena pasa por
 //! `EditorApp::apply` y su historial.
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Button, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use lunar_editor::EditorCommand;
 use lunar_scenes::{AnimationClip, Component, Scene, SpriteMeta};
 
@@ -152,6 +152,48 @@ pub(crate) fn replace_clip(
     if let Some(slot) = next.get_mut(index) {
         *slot = clip;
     }
+    next
+}
+
+/// Copia un clip con nombre único dentro de `clips` (E95, ADR-106).
+///
+/// Conserva fotogramas, `fps` y bucle. Los nombres candidatos son
+/// «<nombre> copia», «<nombre> copia 2», etc.; un nombre vacío usa «clip».
+#[must_use]
+pub(crate) fn duplicate_clip(clip: &AnimationClip, clips: &[AnimationClip]) -> AnimationClip {
+    let base = if clip.name.trim().is_empty() {
+        "clip"
+    } else {
+        clip.name.trim()
+    };
+    let mut ordinal = 1;
+    let name = loop {
+        let candidate = if ordinal == 1 {
+            format!("{base} copia")
+        } else {
+            format!("{base} copia {ordinal}")
+        };
+        if clips.iter().all(|entry| entry.name != candidate) {
+            break candidate;
+        }
+        ordinal += 1;
+    };
+    AnimationClip {
+        name,
+        ..clip.clone()
+    }
+}
+
+/// Reordena un clip; índices fuera de rango o iguales no cambian nada
+/// (E95, ADR-106). No muta la escena.
+#[must_use]
+pub(crate) fn move_clip(clips: &[AnimationClip], from: usize, to: usize) -> Vec<AnimationClip> {
+    let mut next = clips.to_vec();
+    if from == to || from >= next.len() || to >= next.len() {
+        return next;
+    }
+    let clip = next.remove(from);
+    next.insert(to, clip);
     next
 }
 
@@ -329,6 +371,40 @@ pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
             let selected = removing.min(next.len().saturating_sub(1));
             if apply_animations(app, id, component_index, next) {
                 app.timeline_state.clip = selected;
+                app.timeline_state.elapsed = 0.0;
+                app.timeline_state.draft_name.clear();
+                edited = true;
+            }
+        }
+        let selected = app.timeline_state.clip.min(clips.len().saturating_sub(1));
+        let has_clip = !clips.is_empty();
+        if ui.add_enabled(has_clip, Button::new("Duplicar")).clicked() {
+            let copy = duplicate_clip(&clips[selected], &clips);
+            let mut next = clips.clone();
+            next.insert(selected + 1, copy);
+            if apply_animations(app, id, component_index, next) {
+                app.timeline_state.clip = selected + 1;
+                app.timeline_state.elapsed = 0.0;
+                app.timeline_state.draft_name.clear();
+                edited = true;
+            }
+        }
+        if ui.add_enabled(selected > 0, Button::new("Subir")).clicked() {
+            let next = move_clip(&clips, selected, selected - 1);
+            if apply_animations(app, id, component_index, next) {
+                app.timeline_state.clip = selected - 1;
+                app.timeline_state.elapsed = 0.0;
+                app.timeline_state.draft_name.clear();
+                edited = true;
+            }
+        }
+        if ui
+            .add_enabled(selected + 1 < clips.len(), Button::new("Bajar"))
+            .clicked()
+        {
+            let next = move_clip(&clips, selected, selected + 1);
+            if apply_animations(app, id, component_index, next) {
+                app.timeline_state.clip = selected + 1;
                 app.timeline_state.elapsed = 0.0;
                 app.timeline_state.draft_name.clear();
                 edited = true;
@@ -667,6 +743,60 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_clips_copy_data_and_pick_unique_names() {
+        let original = clip(&[1, 2], 6.0, false);
+        let copy = duplicate_clip(&original, std::slice::from_ref(&original));
+        assert_eq!(copy.name, "caminar copia");
+        assert_eq!(copy.frames, original.frames);
+        assert_eq!(copy.fps, original.fps);
+        assert_eq!(copy.looping, original.looping);
+
+        let existing = vec![
+            original.clone(),
+            AnimationClip {
+                name: "caminar copia".to_owned(),
+                ..original.clone()
+            },
+        ];
+        assert_eq!(duplicate_clip(&original, &existing).name, "caminar copia 2");
+
+        let unnamed = AnimationClip {
+            name: "  ".to_owned(),
+            ..original.clone()
+        };
+        assert_eq!(duplicate_clip(&unnamed, &[]).name, "clip copia");
+    }
+
+    #[test]
+    fn move_clip_reorders_only_valid_indices() {
+        let clips = vec![
+            AnimationClip {
+                name: "a".to_owned(),
+                ..clip(&[0], 4.0, true)
+            },
+            AnimationClip {
+                name: "b".to_owned(),
+                ..clip(&[1], 4.0, true)
+            },
+            AnimationClip {
+                name: "c".to_owned(),
+                ..clip(&[2], 4.0, true)
+            },
+        ];
+        let names = |entries: &[AnimationClip]| {
+            entries
+                .iter()
+                .map(|entry| entry.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&move_clip(&clips, 0, 2)), vec!["b", "c", "a"]);
+        assert_eq!(names(&move_clip(&clips, 2, 0)), vec!["c", "a", "b"]);
+        assert_eq!(names(&move_clip(&clips, 1, 1)), vec!["a", "b", "c"]);
+        assert_eq!(names(&move_clip(&clips, 3, 0)), vec!["a", "b", "c"]);
+        assert_eq!(names(&move_clip(&clips, 0, 3)), vec!["a", "b", "c"]);
+    }
+
+    #[test]
     fn a_sprite_without_clips_can_be_selected() {
         let mut scene = lunar_scenes::Scene::new();
         let mut entity = SceneEntity::new(1);
@@ -828,6 +958,12 @@ mod tests {
         assert!(texts.iter().any(|text| text.contains("caminar")));
         assert!(texts.iter().any(|text| text.contains("Fotograma")));
         assert!(texts.iter().any(|text| text.contains("+ Clip")));
+        assert!(texts.iter().any(|text| text.contains("Duplicar")));
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("Subir") || text.contains("Bajar"))
+        );
         assert!(texts.iter().any(|text| text.contains("Bucle")));
         assert!(texts.iter().any(|text| text.contains("Hoja")));
         assert!(texts.iter().any(|text| text.contains("fps hoja")));
