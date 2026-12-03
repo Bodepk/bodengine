@@ -96,6 +96,12 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - ADR-106: la timeline podrá duplicar clips con nombres únicos y subirlos o bajarlos, reutilizando `SetAnimationClips` con validación y undo.
 - ADR-107: el editor podrá recargar la escena actual desde disco con el aviso de cambios sin guardar, sin escribir en la escena ni en sus sidecars.
 - ADR-108: el cierre de la Fase 10 actualizará README y CHANGELOG, ejecutará la verificación completa y no introducirá código nuevo.
+- ADR-109: la Fase 11 del editor define E98–E102 para acotar y persistir el historial de comandos, pegar clips entre sprites, encuadrar la vista 3D y avisar de cambios externos, sin GPU, hilos, ABI ni dependencias nuevas.
+- ADR-110: el historial de comandos se limitará a 100 entradas, deduplicará consecutivas y se guardará como líneas `console_history=` en `settings.txt` con lectura tolerante.
+- ADR-111: un portapapeles de clips transitorio permitirá copiar un clip y pegarlo en otro sprite con nombre único, validación contra la hoja de destino y un único `SetAnimationClips` con undo.
+- ADR-112: la vista 3D añadirá `F` y un botón «Encuadrar» que centra la cámara en la selección o en toda la escena con distancia calculada y persistida.
+- ADR-113: el editor comparará la huella del archivo de escena y mostrará un aviso de recarga cuando cambie por fuera, sin recargar ni guardar automáticamente.
+- ADR-114: el cierre de la Fase 11 actualizará README y CHANGELOG, ejecutará la verificación completa y no introducirá código nuevo.
 - E93 y ADR-104: `recent::remove` y los métodos `forget_recent`/`clear_recent` permiten quitar una escena o vaciar la lista desde «Abrir reciente», que marca las rutas ausentes como «(no encontrada)» sin podarlas ni tocar `recent.txt` más que al confirmar; H35 queda cerrado.
 - E94 y ADR-105: `settings.txt` guarda `timeline_clip` y `timeline_elapsed` con validación tolerante y los restaura al arrancar; la sincronización espera a que la reproducción esté detenida y conserva la última combinación guardada mientras corre, y H36 queda cerrado.
 - E95 y ADR-106: `timeline::duplicate_clip` genera copias con nombre único («copia», «copia 2», …) y `timeline::move_clip` reordena sin mutar la escena; los botones «Duplicar», «Subir» y «Bajar» envían `SetAnimationClips` con undo y H37 queda cerrado.

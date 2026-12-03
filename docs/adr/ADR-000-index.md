@@ -125,6 +125,12 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [106](ADR-106-edicion-clips-timeline.md) | Duplicado y reordenación de clips (E95) | Aceptada |
 | [107](ADR-107-recarga-escena-disco.md) | Recarga de la escena desde disco (E96) | Aceptada |
 | [108](ADR-108-cierre-fase-10.md) | Cierre de la Fase 10 del editor (E97) | Aceptada |
+| [109](ADR-109-fase-11-pulido-editor.md) | Fase 11 del editor: pulido de consola, timeline, vista 3D y disco | Aceptada |
+| [110](ADR-110-historial-comandos-consola.md) | Historial de comandos acotado y persistente (E98) | Aceptada |
+| [111](ADR-111-copiar-pegar-clips.md) | Copiar y pegar clips entre sprites (E99) | Aceptada |
+| [112](ADR-112-encuadrar-vista-3d.md) | Encuadrar la vista 3D (E100) | Aceptada |
+| [113](ADR-113-aviso-cambios-externos.md) | Aviso de cambios externos en la escena abierta (E101) | Aceptada |
+| [114](ADR-114-cierre-fase-11.md) | Cierre de la Fase 11 del editor (E102) | Aceptada |
 
 ## Consecuencias
 
