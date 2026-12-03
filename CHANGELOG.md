@@ -90,6 +90,12 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - E90 y ADR-100: la consola incorpora `undo`, `redo`, `duplicate`, `copy`, `cut`, `paste`, `parent`, `move` y `open`, con ayuda y autocompletado actualizados; `load` se conserva como alias y todas las mutaciones reutilizan el historial, la validación y el bloqueo de Play. H32 queda cerrado.
 - E91 y ADR-101: `EditorCommand::SetSpriteMeta` edita el recorte y el `fps` por defecto conservando asset, clips y bucle; la timeline envía los cambios con undo y rechaza metas que dejarían fotogramas fuera de la hoja. H33 queda cerrado.
 - E92 y ADR-102: `EditorCommand::ReconcilePrefab` sustituye solo las instancias divergentes con ids nuevos, conserva la traslación de cada raíz y rechaza reemplazos ambiguos o inválidos en un solo paso de undo; la jerarquía añade «Reconciliar» y H34 cierra la Fase 9.
+- ADR-103: la Fase 10 del editor define E93–E97 para gestionar recientes, persistir la timeline, duplicar y reordenar clips y recargar la escena desde disco, sin GPU, hilos, ABI ni dependencias nuevas.
+- ADR-104: las escenas recientes podrán quitarse una a una y limpiarse desde el menú, marcando las rutas ausentes sin podar la lista automáticamente ni cambiar `recent.txt`.
+- ADR-105: `settings.txt` persistirá el clip y el tiempo de la timeline solo cuando la reproducción esté detenida; el resto del estado de la ventana sigue siendo transitorio.
+- ADR-106: la timeline podrá duplicar clips con nombres únicos y subirlos o bajarlos, reutilizando `SetAnimationClips` con validación y undo.
+- ADR-107: el editor podrá recargar la escena actual desde disco con el aviso de cambios sin guardar, sin escribir en la escena ni en sus sidecars.
+- ADR-108: el cierre de la Fase 10 actualizará README y CHANGELOG, ejecutará la verificación completa y no introducirá código nuevo.
 - E43 del editor y ADR-043: comandos atómicos `ApplyPrefab`/`UpdatePrefab` y botones «Aplicar»/«Actualizar» en el inspector; propagan cambios entre la plantilla y sus instancias conservando la traslación de la raíz, con un solo paso de undo.
 - E44 del editor y ADR-044: `shading_mode` y `asset_view` se guardan en `settings.txt` y se restauran al iniciar; los valores inválidos caen al default sin afectar a la escena.
 - E45 del editor y ADR-045: ventana «Historial» con etiquetas de los comandos pendientes de deshacer/rehacer, salto a cualquier punto y sincronización con el historial de `scripts.map.txt`.

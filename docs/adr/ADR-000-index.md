@@ -119,6 +119,12 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [100](ADR-100-paridad-consola.md) | Paridad de comandos de la consola (E90) | Aceptada |
 | [101](ADR-101-sprite-meta-timeline.md) | Edición de `SpriteMeta` desde la timeline (E91) | Aceptada |
 | [102](ADR-102-reconciliacion-prefabs.md) | Reconciliación estructural de prefabs (E92) | Aceptada |
+| [103](ADR-103-fase-10-flujo-escenas-animacion.md) | Fase 10 del editor: flujo de escenas y animación | Aceptada |
+| [104](ADR-104-gestion-escenas-recientes.md) | Gestión de escenas recientes (E93) | Aceptada |
+| [105](ADR-105-persistencia-timeline.md) | Persistencia del estado de la timeline (E94) | Aceptada |
+| [106](ADR-106-edicion-clips-timeline.md) | Duplicado y reordenación de clips (E95) | Aceptada |
+| [107](ADR-107-recarga-escena-disco.md) | Recarga de la escena desde disco (E96) | Aceptada |
+| [108](ADR-108-cierre-fase-10.md) | Cierre de la Fase 10 del editor (E97) | Aceptada |
 
 ## Consecuencias
 
