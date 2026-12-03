@@ -2,7 +2,7 @@
 
 - Estado: Aceptada
 - Fecha: 2026-12-02
-- Relacionada: [ADR-102](ADR-102-reconciliacion-prefabs.md) (cierre de la Fase 9), [ADR-089](ADR-089-cierre-fase-8.md) (cierre de la Fase 8), [ADR-020](ADR-020-editor-ui.md) (editor GUI)
+- Relacionada: [ADR-102](ADR-102-reconciliacion-prefabs.md) (cierre de la Fase 9), [ADR-089](ADR-089-cierre-fase-8.md) (cierre de la Fase 8), [ADR-019](ADR-019-editor-ui.md) (editor GUI)
 
 ## Contexto
 

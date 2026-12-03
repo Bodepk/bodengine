@@ -24,6 +24,20 @@ pub(crate) fn remember(entries: &[String], path: &str) -> Vec<String> {
     next
 }
 
+/// Devuelve la lista sin `path`, conservando el orden y el límite (E93).
+///
+/// No interpreta el sistema de archivos: una ruta ausente se puede olvidar
+/// igual que una existente.
+#[must_use]
+pub(crate) fn remove(entries: &[String], path: &str) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| entry.as_str() != path)
+        .take(MAX_RECENT)
+        .cloned()
+        .collect()
+}
+
 /// Lee una lista guardada, descartando líneas vacías y el exceso.
 #[must_use]
 pub(crate) fn decode(contents: &str) -> Vec<String> {
@@ -94,6 +108,33 @@ mod tests {
     fn remember_caps_the_list() {
         let entries: Vec<String> = (0..12).map(|index| format!("{index}.json")).collect();
         assert_eq!(remember(&entries, "12.json").len(), MAX_RECENT);
+    }
+
+    #[test]
+    fn remove_drops_only_the_requested_path_in_order() {
+        let entries = vec![
+            "a.json".to_owned(),
+            "b.json".to_owned(),
+            "c.json".to_owned(),
+        ];
+        assert_eq!(
+            remove(&entries, "b.json"),
+            vec!["a.json".to_owned(), "c.json".to_owned()]
+        );
+        assert_eq!(remove(&entries, "missing.json"), entries);
+        assert!(
+            remove(&entries, "a.json")
+                .iter()
+                .all(|entry| entry != "a.json")
+        );
+        assert_eq!(remove(&entries, "a.json").len(), 2);
+    }
+
+    #[test]
+    fn remove_keeps_the_limit_when_the_list_already_exceeds_it() {
+        let entries: Vec<String> = (0..12).map(|index| format!("{index}.json")).collect();
+        assert_eq!(remove(&entries, "0.json").len(), MAX_RECENT);
+        assert_eq!(remove(&entries, "0.json")[0], "1.json");
     }
 
     #[test]

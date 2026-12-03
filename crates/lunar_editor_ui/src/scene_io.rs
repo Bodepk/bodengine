@@ -234,6 +234,25 @@ impl EditorApp {
         let _ = recent::save(&self.recent);
     }
 
+    /// Quita una ruta de los recientes y persiste solo si cambió algo (E93).
+    pub(crate) fn forget_recent(&mut self, path: &str) {
+        let next = recent::remove(&self.recent, path);
+        if next == self.recent {
+            return;
+        }
+        self.recent = next;
+        let _ = recent::save(&self.recent);
+    }
+
+    /// Vacía los recientes y persiste solo si había entradas (E93).
+    pub(crate) fn clear_recent(&mut self) {
+        if self.recent.is_empty() {
+            return;
+        }
+        self.recent.clear();
+        let _ = recent::save(&self.recent);
+    }
+
     pub(crate) fn new_document(&mut self) {
         self.document = EditorDocument::new();
         self.script_map = crate::scripts::ScriptMap::default();

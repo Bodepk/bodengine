@@ -10,6 +10,16 @@ use crate::file_picker::PickerMode;
 use crate::helpers::{child_ids, root_ids};
 use crate::tools::EntityTemplate;
 
+/// Etiqueta de una entrada de «Abrir reciente»; las rutas ausentes se marcan
+/// sin podarse para que el usuario decida cuándo quitarlas (E93).
+fn recent_label(path: &str) -> String {
+    if std::path::Path::new(path).exists() {
+        path.to_owned()
+    } else {
+        format!("{path} (no encontrada)")
+    }
+}
+
 pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.menu_button("Archivo", |ui| {
@@ -27,9 +37,26 @@ pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
                 if recent.is_empty() {
                     ui.label("Sin escenas recientes");
                 }
-                for path in recent {
-                    if ui.selectable_label(false, path.clone()).clicked() {
-                        app.open_recent(path);
+                let mut forget = None;
+                for path in &recent {
+                    ui.horizontal(|ui| {
+                        let label = recent_label(path);
+                        if ui.selectable_label(false, label).clicked() {
+                            app.open_recent(path.clone());
+                            ui.close();
+                        }
+                        if ui.small_button("Quitar").clicked() {
+                            forget = Some(path.clone());
+                        }
+                    });
+                }
+                if let Some(path) = forget {
+                    app.forget_recent(&path);
+                }
+                if !recent.is_empty() {
+                    ui.separator();
+                    if ui.button("Limpiar recientes").clicked() {
+                        app.clear_recent();
                         ui.close();
                     }
                 }
@@ -460,6 +487,17 @@ mod tests {
                 .expect("fijar padre");
         }
         app
+    }
+
+    #[test]
+    fn recent_labels_mark_missing_paths_without_hiding_them() {
+        let existing = std::env::temp_dir().join("lunar-recent-label.json");
+        std::fs::write(&existing, "{}").unwrap();
+        let text = existing.to_string_lossy().into_owned();
+        assert_eq!(recent_label(&text), text);
+        let missing = format!("{text}.missing");
+        assert_eq!(recent_label(&missing), format!("{missing} (no encontrada)"));
+        let _ = std::fs::remove_file(&existing);
     }
 
     #[test]

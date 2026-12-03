@@ -2,7 +2,7 @@
 
 - Estado: Aceptada
 - Fecha: 2026-12-02
-- Relacionada: [ADR-103](ADR-103-fase-10-flujo-escenas-animacion.md) (Fase 10), [ADR-020](ADR-020-editor-ui.md) (editor GUI), [ADR-031](ADR-031-preferencias-editor.md) (directorio de configuración), [ADR-098](ADR-098-particion-app-rs-draw-scene-io.md) (ciclo de escena)
+- Relacionada: [ADR-103](ADR-103-fase-10-flujo-escenas-animacion.md) (Fase 10), [ADR-019](ADR-019-editor-ui.md) (editor GUI), [ADR-031](ADR-031-preferencias-editor.md) (directorio de configuración), [ADR-098](ADR-098-particion-app-rs-draw-scene-io.md) (ciclo de escena)
 
 ## Contexto
 
