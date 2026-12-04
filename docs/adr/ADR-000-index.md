@@ -131,6 +131,8 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [112](ADR-112-encuadrar-vista-3d.md) | Encuadrar la vista 3D (E100) | Aceptada |
 | [113](ADR-113-aviso-cambios-externos.md) | Aviso de cambios externos en la escena abierta (E101) | Aceptada |
 | [114](ADR-114-cierre-fase-11.md) | Cierre de la Fase 11 del editor (E102) | Aceptada |
+| [115](ADR-115-fase-12-productividad-editor.md) | Fase 12 del editor: productividad y recuperación | Aceptada |
+| [116](ADR-116-ocultar-bloquear-entidades.md) | Ocultar y bloquear entidades desde la jerarquía (E103) | Aceptada |
 
 ## Consecuencias
 
