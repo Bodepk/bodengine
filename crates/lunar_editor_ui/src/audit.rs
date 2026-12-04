@@ -112,6 +112,7 @@ fn the_full_editor_draws_every_main_surface_at_supported_sizes() {
             "Global (Q)",
             "Local (Q)",
             "Restablecer cámara",
+            "Encuadrar (F)",
             "?",
             "▶ Play",
         ] {

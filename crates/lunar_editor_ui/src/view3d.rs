@@ -149,6 +149,68 @@ pub(crate) fn clamp_camera(camera: Camera3D) -> Camera3D {
     }
 }
 
+/// Encuadra una cámara 3D sobre los puntos dados dentro de `rect` (E100, ADR-112).
+///
+/// Centra el objetivo en la caja envolvente y elige la distancia que encaja el
+/// radio máximo en el menor campo de visión, con un 20 % de margen. Conserva
+/// `yaw` y `pitch` y acota el resultado con [`clamp_camera`]. Sin puntos válidos,
+/// centra el objetivo en el origen y conserva la distancia actual.
+#[must_use]
+pub(crate) fn fit_camera(camera: Camera3D, points: &[[f32; 3]], rect: Rect) -> Camera3D {
+    let valid: Vec<[f64; 3]> = points
+        .iter()
+        .filter(|point| point.iter().all(|value| value.is_finite()))
+        .map(|point| {
+            [
+                f64::from(point[0]),
+                f64::from(point[1]),
+                f64::from(point[2]),
+            ]
+        })
+        .collect();
+    if valid.is_empty() {
+        return clamp_camera(Camera3D {
+            target: [0.0; 3],
+            ..camera
+        });
+    }
+    let count = valid.len() as f64;
+    let mut center = [0.0f64; 3];
+    for point in &valid {
+        center = [
+            center[0] + point[0],
+            center[1] + point[1],
+            center[2] + point[2],
+        ];
+    }
+    center = [center[0] / count, center[1] / count, center[2] / count];
+    let mut radius = 0.0f64;
+    for point in &valid {
+        let delta = [
+            point[0] - center[0],
+            point[1] - center[1],
+            point[2] - center[2],
+        ];
+        radius =
+            radius.max((delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt());
+    }
+    let width = f64::from(rect.width().max(1.0));
+    let height = f64::from(rect.height().max(1.0));
+    let vertical = 0.5 * f64::from(FOV);
+    let horizontal = (width / height * vertical.tan()).atan();
+    let half = vertical.min(horizontal);
+    let distance = if radius <= f64::EPSILON {
+        f64::from(MIN_DISTANCE)
+    } else {
+        radius * 1.2 / half.sin()
+    };
+    clamp_camera(Camera3D {
+        target: [center[0] as f32, center[1] as f32, center[2] as f32],
+        distance: distance as f32,
+        ..camera
+    })
+}
+
 fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
@@ -979,8 +1041,22 @@ fn handle_camera(app: &mut EditorApp, ui: &mut Ui, rect: Rect, response: &egui::
     }
 }
 
+/// Puntos que encuadra `F`: las entidades seleccionadas o, sin selección,
+/// todas las de la escena (E100, ADR-112). Usa las transformaciones de Play.
+fn fit_points(app: &EditorApp) -> Vec<[f32; 3]> {
+    let selection = app.document.selection();
+    app.document
+        .scene()
+        .entities
+        .iter()
+        .filter(|entity| selection.is_empty() || selection.contains(&entity.id))
+        .flat_map(|entity| box_corners(displayed_transform(app, entity)))
+        .collect()
+}
+
 /// Dibuja el panel central cuando el modo 3D está activo.
 pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
+    let mut fit_requested = false;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.label("Vista 3D");
@@ -1076,9 +1152,16 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
             app,
             ui,
             format!(
-                "Derecho orbitar · central desplazar · rueda zoom · W mover · E rotar · R escalar · Q espacio · {transform_hint}"
+                "Derecho orbitar · central desplazar · rueda zoom · W mover · E rotar · R escalar · Q espacio · F encuadrar · {transform_hint}"
             ),
         );
+        if ui
+            .button("Encuadrar (F)")
+            .on_hover_text("Encuadrar la selección o toda la escena (F)")
+            .clicked()
+        {
+            fit_requested = true;
+        }
         let reset = ui.button("Restablecer cámara");
         app.viewport_hint.hover(
             &reset,
@@ -1092,6 +1175,14 @@ pub(crate) fn view3d_ui(app: &mut EditorApp, ui: &mut Ui) {
     });
 
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    if fit_requested
+        || (!ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|input| input.key_pressed(egui::Key::F)))
+    {
+        let points = fit_points(app);
+        app.camera3d = fit_camera(app.camera3d, &points, rect);
+        app.save_settings();
+    }
     paint_sky(app, ui, rect);
     if app.show_grid3d {
         paint_grid(ui, rect, app.camera3d);
@@ -1206,6 +1297,85 @@ mod tests {
             ..Camera3D::default()
         });
         assert_eq!(far.distance, MAX_DISTANCE);
+    }
+
+    #[test]
+    fn fit_camera_centers_and_preserves_the_orbit_angles() {
+        let camera = Camera3D {
+            yaw: 0.3,
+            pitch: 0.2,
+            distance: 3.0,
+            target: [5.0, 5.0, 5.0],
+        };
+        let points = [
+            [-2.0, 0.0, -1.0],
+            [2.0, 0.0, -1.0],
+            [-2.0, 4.0, -1.0],
+            [2.0, 4.0, -1.0],
+            [-2.0, 0.0, 3.0],
+            [2.0, 0.0, 3.0],
+            [-2.0, 4.0, 3.0],
+            [2.0, 4.0, 3.0],
+        ];
+        let fitted = fit_camera(camera, &points, rect());
+        assert_eq!(fitted.target, [0.0, 2.0, 1.0]);
+        assert_eq!(fitted.yaw, camera.yaw);
+        assert_eq!(fitted.pitch, camera.pitch);
+        let radius = (2.0f32 * 2.0 + 2.0 * 2.0 + 2.0 * 2.0).sqrt();
+        assert!(fitted.distance > radius, "{}", fitted.distance);
+        assert!(fitted.distance <= MAX_DISTANCE);
+    }
+
+    #[test]
+    fn fit_camera_distance_grows_with_the_bounds() {
+        let camera = Camera3D::default();
+        let small = fit_camera(camera, &[[-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]], rect());
+        let large = fit_camera(camera, &[[-10.0, -10.0, -10.0], [10.0, 10.0, 10.0]], rect());
+        assert!(large.distance > small.distance);
+    }
+
+    #[test]
+    fn fit_camera_ignores_non_finite_points_and_handles_empty_sets() {
+        let camera = Camera3D {
+            distance: 7.0,
+            target: [1.0; 3],
+            ..Camera3D::default()
+        };
+        let ignored = fit_camera(
+            camera,
+            &[[f32::NAN, 0.0, 0.0], [f32::INFINITY, 1.0, 2.0]],
+            rect(),
+        );
+        assert_eq!(ignored.target, [0.0; 3]);
+        assert_eq!(ignored.distance, 7.0);
+        let finite = fit_camera(camera, &[[f32::NAN, 0.0, 0.0], [4.0, 6.0, 8.0]], rect());
+        assert_eq!(finite.target, [4.0, 6.0, 8.0]);
+    }
+
+    #[test]
+    fn fit_camera_keeps_a_single_point_at_the_minimum_distance() {
+        let fitted = fit_camera(Camera3D::default(), &[[0.0; 3]], rect());
+        assert_eq!(fitted.target, [0.0; 3]);
+        assert_eq!(fitted.distance, MIN_DISTANCE);
+    }
+
+    #[test]
+    fn fit_camera_brings_the_bounds_into_the_viewport() {
+        let points = [
+            [-4.0, 0.0, -3.0],
+            [4.0, 0.0, -3.0],
+            [-4.0, 8.0, -3.0],
+            [4.0, 8.0, -3.0],
+            [-4.0, 0.0, 3.0],
+            [4.0, 0.0, 3.0],
+            [-4.0, 8.0, 3.0],
+            [4.0, 8.0, 3.0],
+        ];
+        let fitted = fit_camera(Camera3D::default(), &points, rect());
+        for point in points {
+            let projected = project(point, fitted, rect()).expect("punto visible");
+            assert!(rect().contains(projected), "{projected:?}");
+        }
     }
 
     #[test]
