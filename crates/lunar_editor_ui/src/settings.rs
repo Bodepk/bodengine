@@ -65,6 +65,8 @@ pub(crate) struct EditorSettings {
     /// Clip y tiempo de la timeline (E94, ADR-105).
     pub(crate) timeline_clip: usize,
     pub(crate) timeline_elapsed: f32,
+    /// Comandos recordados por la consola (E98, ADR-110).
+    pub(crate) console_history: Vec<String>,
 }
 
 impl Default for EditorSettings {
@@ -100,6 +102,7 @@ impl Default for EditorSettings {
             hierarchy_query: String::new(),
             timeline_clip: 0,
             timeline_elapsed: 0.0,
+            console_history: Vec::new(),
         }
     }
 }
@@ -137,6 +140,19 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         .category
         .map_or("", crate::validation::IssueCategory::key);
     let hierarchy_query = settings.hierarchy_query.replace(['\r', '\n'], "");
+    let history_start = settings
+        .console_history
+        .len()
+        .saturating_sub(crate::console::MAX_COMMAND_HISTORY);
+    let mut console_history = String::new();
+    for line in &settings.console_history[history_start..] {
+        let line = line.replace(['\r', '\n'], "");
+        if !line.is_empty() {
+            console_history.push_str("console_history=");
+            console_history.push_str(&line);
+            console_history.push('\n');
+        }
+    }
     format!(
         "assets_root={root}\ncenter_x={center_x}\ncenter_y={center_y}\nzoom={zoom}\n\
          show_grid={show_grid}\nshow_grid3d={show_grid3d}\nshow_colliders={show_colliders}\n\
@@ -155,7 +171,7 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
          validation_errors={validation_errors}\nvalidation_warnings={validation_warnings}\n\
          validation_query={validation_query}\nvalidation_category={validation_category}\n\
          hierarchy_query={hierarchy_query}\ntimeline_clip={timeline_clip}\n\
-         timeline_elapsed={timeline_elapsed}\n",
+         timeline_elapsed={timeline_elapsed}\n{console_history}",
         center_x = settings.center[0],
         center_y = settings.center[1],
         zoom = settings.zoom,
@@ -186,6 +202,7 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         validation_warnings = settings.validation_filter.warnings,
         timeline_clip = settings.timeline_clip,
         timeline_elapsed = settings.timeline_elapsed,
+        console_history = console_history,
     )
 }
 
@@ -370,6 +387,12 @@ pub(crate) fn decode(contents: &str) -> EditorSettings {
                     settings.timeline_elapsed = number;
                 }
             }
+            "console_history" if !value.is_empty() => {
+                settings.console_history.push(value.to_owned());
+                if settings.console_history.len() > crate::console::MAX_COMMAND_HISTORY {
+                    settings.console_history.remove(0);
+                }
+            }
             _ => {}
         }
     }
@@ -456,6 +479,7 @@ pub(crate) fn snapshot(app: &EditorApp) -> EditorSettings {
         // para no escribir el reloj en cada frame (E94, ADR-105).
         timeline_clip: app.persisted_timeline.0,
         timeline_elapsed: app.persisted_timeline.1,
+        console_history: app.console_history.clone(),
     }
 }
 
@@ -620,6 +644,41 @@ mod tests {
         assert_eq!((decoded.timeline_clip, decoded.timeline_elapsed), (0, 0.0));
         let decoded = decode("timeline_clip=2\ntimeline_elapsed=NaN");
         assert_eq!((decoded.timeline_clip, decoded.timeline_elapsed), (2, 0.0));
+    }
+
+    #[test]
+    fn console_history_round_trips_and_is_capped() {
+        let settings = EditorSettings {
+            console_history: vec!["help".to_owned(), "get 1".to_owned()],
+            ..EditorSettings::default()
+        };
+        assert_eq!(
+            decode(&encode(&settings)).console_history,
+            settings.console_history
+        );
+
+        let encoded = encode(&EditorSettings {
+            console_history: vec!["help\nmalo".to_owned(), String::new()],
+            ..EditorSettings::default()
+        });
+        assert_eq!(decode(&encoded).console_history, ["helpmalo"]);
+
+        let max = crate::console::MAX_COMMAND_HISTORY;
+        let mut text = String::new();
+        for index in 0..max + 3 {
+            text.push_str(&format!("console_history=get {index}\n"));
+        }
+        let decoded = decode(&text);
+        assert_eq!(decoded.console_history.len(), max);
+        assert_eq!(
+            decoded.console_history.first().map(String::as_str),
+            Some("get 3")
+        );
+        let expected = format!("get {}", max + 2);
+        assert_eq!(
+            decoded.console_history.last().map(String::as_str),
+            Some(expected.as_str())
+        );
     }
 
     #[test]

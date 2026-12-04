@@ -270,7 +270,7 @@ impl EditorApp {
             console_search: String::new(),
             hierarchy_query: settings.hierarchy_query.clone(),
             console_input: String::new(),
-            console_history: Vec::new(),
+            console_history: settings.console_history.clone(),
             console_history_index: None,
             console_draft: String::new(),
             show_log: settings.show_log,
@@ -1003,6 +1003,15 @@ impl EditorApp {
     /// altera el estado del editor.
     pub(crate) fn save_settings(&self) {
         crate::settings::save_from(self);
+    }
+
+    /// Guarda un comando enviado y lo persiste con las preferencias, sin
+    /// escribir al navegar con las flechas (E98, ADR-110).
+    pub(crate) fn remember_console_command(&mut self, line: &str) {
+        crate::console::remember(&mut self.console_history, line);
+        self.console_history_index = None;
+        self.console_draft.clear();
+        self.save_settings();
     }
 
     pub(crate) fn undo(&mut self) {

@@ -18,6 +18,9 @@ pub(crate) struct CommandOutcome {
     pub(crate) message: String,
 }
 
+/// Número máximo de comandos recordados para `↑`/`↓` (E98, ADR-110).
+pub(crate) const MAX_COMMAND_HISTORY: usize = 100;
+
 impl CommandOutcome {
     fn info(message: impl Into<String>) -> Self {
         Self {
@@ -356,12 +359,17 @@ pub(crate) fn history_forward(
     }
 }
 
-/// Guarda una línea y reinicia la navegación.
+/// Guarda una línea y reinicia la navegación. Descarta la más antigua al
+/// superar `MAX_COMMAND_HISTORY` (E98, ADR-110).
 pub(crate) fn remember(history: &mut Vec<String>, line: &str) {
     if history.last().is_some_and(|last| last == line) {
         return;
     }
     history.push(line.to_owned());
+    if history.len() > MAX_COMMAND_HISTORY {
+        let excess = history.len() - MAX_COMMAND_HISTORY;
+        history.drain(0..excess);
+    }
 }
 
 fn entity(app: &EditorApp, id: u64) -> Result<&lunar_scenes::SceneEntity, String> {
@@ -899,6 +907,18 @@ mod tests {
         remember(&mut history, "help");
         remember(&mut history, "get 1");
         assert_eq!(history, ["help", "get 1"]);
+    }
+
+    #[test]
+    fn history_keeps_only_the_most_recent_commands() {
+        let mut history = Vec::new();
+        for index in 0..MAX_COMMAND_HISTORY + 5 {
+            remember(&mut history, &format!("get {index}"));
+        }
+        assert_eq!(history.len(), MAX_COMMAND_HISTORY);
+        assert_eq!(history.first().map(String::as_str), Some("get 5"));
+        let expected = format!("get {}", MAX_COMMAND_HISTORY + 4);
+        assert_eq!(history.last().map(String::as_str), Some(expected.as_str()));
     }
 
     #[test]

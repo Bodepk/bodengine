@@ -7,9 +7,7 @@
 use egui::{Color32, Context, Ui};
 
 use crate::app::EditorApp;
-use crate::console::{
-    CommandOutcome, complete, execute, history_back, history_forward, parse, remember,
-};
+use crate::console::{CommandOutcome, complete, execute, history_back, history_forward, parse};
 
 /// Número máximo de entradas conservadas en el historial.
 pub(crate) const MAX_LOG: usize = 50;
@@ -289,9 +287,7 @@ pub(crate) fn console_ui(app: &mut EditorApp, ui: &mut Ui) {
     if submit {
         let line = app.console_input.trim().to_owned();
         if !line.is_empty() {
-            remember(&mut app.console_history, &line);
-            app.console_history_index = None;
-            app.console_draft.clear();
+            app.remember_console_command(&line);
             app.set_status(format!("> {line}"));
             let outcome = match parse(&line) {
                 Ok(command) => execute(app, command),
