@@ -5,7 +5,9 @@ use std::time::Instant;
 use egui::Context;
 use lunar_editor::preview::{PreviewInput, PreviewSession};
 use lunar_editor::{EditorCommand, EditorDocument, EditorError};
-use lunar_scenes::{Component, SceneEntity, SceneError, Transform, normalize_asset_path};
+use lunar_scenes::{
+    AnimationClip, Component, SceneEntity, SceneError, Transform, normalize_asset_path,
+};
 
 use crate::assets::{AssetKind, AssetLibrary, AssetView};
 use crate::canvas::CanvasDrag;
@@ -75,6 +77,8 @@ pub(crate) struct EditorApp {
     /// Portapapeles en memoria (E13): no se guarda en la escena y sobrevive a
     /// abrir otra o crear una nueva.
     pub(crate) clipboard: Vec<SceneEntity>,
+    /// Clip copiado para pegarlo en otro sprite (E99, ADR-111).
+    pub(crate) clipboard_clip: Option<AnimationClip>,
     /// Nombre introducido para guardar la selección como plantilla (E15).
     pub(crate) prefab_name_buffer: String,
     /// Copias a crear desde el menú «+ Crear» (E15), acotadas en la GUI.
@@ -259,6 +263,7 @@ impl EditorApp {
             component_edit: None,
             selection_anchor: None,
             clipboard: Vec::new(),
+            clipboard_clip: None,
             prefab_name_buffer: String::new(),
             prefab_instance_count: crate::prefabs::clamp_instance_count(1),
             synced_selection: Vec::new(),

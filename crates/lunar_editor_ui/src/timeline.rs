@@ -184,6 +184,22 @@ pub(crate) fn duplicate_clip(clip: &AnimationClip, clips: &[AnimationClip]) -> A
     }
 }
 
+/// Copia un clip para pegarlo en otro sprite con nombre único (E99, ADR-111).
+///
+/// Reutiliza el esquema de nombres de [`duplicate_clip`] y no consume ni muta
+/// el portapapeles.
+#[must_use]
+pub(crate) fn pasted_clip(clip: &AnimationClip, clips: &[AnimationClip]) -> AnimationClip {
+    duplicate_clip(clip, clips)
+}
+
+/// Indica si un clip se puede pegar en una hoja con este `SpriteMeta`: debe
+/// tener fotogramas y todos deben caber en la rejilla (E99, ADR-111).
+#[must_use]
+pub(crate) fn can_paste(clip: &AnimationClip, meta: SpriteMeta) -> bool {
+    !clip.frames.is_empty() && valid_clip(clip, meta)
+}
+
 /// Reordena un clip; índices fuera de rango o iguales no cambian nada
 /// (E95, ADR-106). No muta la escena.
 #[must_use]
@@ -268,6 +284,63 @@ fn apply_meta(app: &mut EditorApp, id: u64, index: usize, meta: SpriteMeta) -> b
         Ok(()) => true,
         Err(error) => {
             app.set_status(format!("No se pudo editar la hoja de sprites: {error}"));
+            false
+        }
+    }
+}
+
+impl EditorApp {
+    /// Copia el clip seleccionado al portapapeles transitorio (E99, ADR-111).
+    pub(crate) fn copy_selected_clip(&mut self) -> bool {
+        let Some(id) = self.document.selection().first().copied() else {
+            self.set_status("Selecciona una entidad con un sprite animado");
+            return false;
+        };
+        let Some((_, _, clips)) = selected_sprite(self.document.scene(), id) else {
+            self.set_status("La entidad seleccionada no tiene un sprite");
+            return false;
+        };
+        let Some(clip) = clips.get(self.timeline_state.clip).cloned() else {
+            self.set_status("No hay ningún clip seleccionado");
+            return false;
+        };
+        self.set_status(format!("Clip «{}» copiado", clip.name));
+        self.clipboard_clip = Some(clip);
+        true
+    }
+
+    /// Pega el clip copiado después del seleccionado en el sprite actual.
+    /// Rechaza clips que no caben en la hoja de destino (E99, ADR-111).
+    pub(crate) fn paste_clip(&mut self) -> bool {
+        let Some(source) = self.clipboard_clip.clone() else {
+            self.set_status("No hay ningún clip copiado");
+            return false;
+        };
+        let Some(id) = self.document.selection().first().copied() else {
+            self.set_status("Selecciona una entidad con un sprite animado");
+            return false;
+        };
+        let Some((component_index, meta, clips)) = selected_sprite(self.document.scene(), id)
+        else {
+            self.set_status("La entidad seleccionada no tiene un sprite");
+            return false;
+        };
+        let pasted = pasted_clip(&source, &clips);
+        if !can_paste(&pasted, meta) {
+            self.set_status("El clip pegado no cabe en la hoja de sprites de esta entidad");
+            return false;
+        }
+        let selected = self.timeline_state.clip.min(clips.len().saturating_sub(1));
+        let insert = if clips.is_empty() { 0 } else { selected + 1 };
+        let mut next = clips;
+        next.insert(insert, pasted.clone());
+        if apply_animations(self, id, component_index, next) {
+            self.timeline_state.clip = insert;
+            self.timeline_state.elapsed = 0.0;
+            self.timeline_state.draft_name.clear();
+            self.set_status(format!("Clip «{}» pegado", pasted.name));
+            true
+        } else {
             false
         }
     }
@@ -409,6 +482,15 @@ pub(crate) fn timeline_ui(app: &mut EditorApp, ui: &mut Ui) {
                 app.timeline_state.draft_name.clear();
                 edited = true;
             }
+        }
+        if ui.add_enabled(has_clip, Button::new("Copiar")).clicked() {
+            app.copy_selected_clip();
+        }
+        if ui
+            .add_enabled(app.clipboard_clip.is_some(), Button::new("Pegar"))
+            .clicked()
+        {
+            edited = app.paste_clip();
         }
     });
     if edited {
@@ -765,6 +847,152 @@ mod tests {
             ..original.clone()
         };
         assert_eq!(duplicate_clip(&unnamed, &[]).name, "clip copia");
+    }
+
+    #[test]
+    fn pasted_clips_reuse_copy_naming_without_mutating_the_source() {
+        let original = clip(&[2, 3], 7.0, true);
+        let existing = vec![
+            original.clone(),
+            AnimationClip {
+                name: "caminar copia".to_owned(),
+                ..original.clone()
+            },
+        ];
+        let pasted = pasted_clip(&original, &existing);
+        assert_eq!(pasted.name, "caminar copia 2");
+        assert_eq!(pasted.frames, original.frames);
+        assert_eq!(pasted.fps, original.fps);
+        assert_eq!(pasted.looping, original.looping);
+        assert_eq!(original.name, "caminar");
+
+        let meta = SpriteMeta {
+            frame_width: 16,
+            frame_height: 16,
+            columns: 2,
+            rows: 2,
+            fps: 8.0,
+            looping: true,
+        };
+        assert!(can_paste(&original, meta));
+        assert!(!can_paste(
+            &original,
+            SpriteMeta {
+                columns: 1,
+                rows: 1,
+                ..meta
+            }
+        ));
+        let empty = AnimationClip {
+            frames: Vec::new(),
+            ..original.clone()
+        };
+        assert!(!can_paste(&empty, meta));
+    }
+
+    #[test]
+    fn copy_and_paste_move_a_clip_between_sprites() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let meta = SpriteMeta {
+            frame_width: 16,
+            frame_height: 16,
+            columns: 2,
+            rows: 1,
+            fps: 4.0,
+            looping: true,
+        };
+        let mut source = SceneEntity::new(1);
+        source.components.push(Component::Sprite {
+            asset: "origen.png".to_owned(),
+            meta,
+            animations: vec![clip(&[0, 1], 4.0, true)],
+        });
+        let mut target = SceneEntity::new(2);
+        target.components.push(Component::Sprite {
+            asset: "destino.png".to_owned(),
+            meta,
+            animations: Vec::new(),
+        });
+        let mut scene = lunar_scenes::Scene::new();
+        scene.entities.push(source);
+        scene.entities.push(target);
+        app.document = EditorDocument::from_scene(scene).expect("document");
+        app.document.select(&[1]);
+        app.timeline_state.clip = 0;
+
+        assert!(app.copy_selected_clip());
+        assert_eq!(
+            app.clipboard_clip.as_ref().map(|clip| clip.name.as_str()),
+            Some("caminar")
+        );
+
+        app.document.select(&[2]);
+        assert!(app.paste_clip());
+        let Some(Component::Sprite { animations, .. }) =
+            app.document.scene().entities[1].components.first()
+        else {
+            panic!("el destino sigue siendo un sprite");
+        };
+        assert_eq!(animations.len(), 1);
+        assert_eq!(animations[0].name, "caminar copia");
+        assert_eq!(animations[0].frames, vec![0, 1]);
+        assert_eq!(app.timeline_state.clip, 0);
+
+        app.undo();
+        let Some(Component::Sprite { animations, .. }) =
+            app.document.scene().entities[1].components.first()
+        else {
+            panic!("el destino sigue siendo un sprite");
+        };
+        assert!(animations.is_empty());
+    }
+
+    #[test]
+    fn paste_rejects_clips_that_do_not_fit_the_target_sheet() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let wide = SpriteMeta {
+            frame_width: 16,
+            frame_height: 16,
+            columns: 2,
+            rows: 1,
+            fps: 4.0,
+            looping: true,
+        };
+        let tiny = SpriteMeta {
+            columns: 1,
+            rows: 1,
+            ..wide
+        };
+        let mut source = SceneEntity::new(1);
+        source.components.push(Component::Sprite {
+            asset: "origen.png".to_owned(),
+            meta: wide,
+            animations: vec![clip(&[0, 1], 4.0, true)],
+        });
+        let mut target = SceneEntity::new(2);
+        target.components.push(Component::Sprite {
+            asset: "destino.png".to_owned(),
+            meta: tiny,
+            animations: Vec::new(),
+        });
+        let mut scene = lunar_scenes::Scene::new();
+        scene.entities.push(source);
+        scene.entities.push(target);
+        app.document = EditorDocument::from_scene(scene).expect("document");
+        app.document.select(&[1]);
+        assert!(app.copy_selected_clip());
+
+        app.document.select(&[2]);
+        assert!(!app.paste_clip());
+        let Some(Component::Sprite { animations, .. }) =
+            app.document.scene().entities[1].components.first()
+        else {
+            panic!("el destino sigue siendo un sprite");
+        };
+        assert!(animations.is_empty());
+        assert!(app.status_text().contains("no cabe"));
     }
 
     #[test]
