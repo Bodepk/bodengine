@@ -115,6 +115,7 @@ impl EditorApp {
                     .and_then(|()| self.write_ui_for(&path))
                 {
                     Ok(()) => {
+                        self.scene_stamp = Some(crate::import_options::stamp(&path));
                         self.set_status(format!("Guardada {path:?}{suffix}"));
                         self.remember(path);
                         true
@@ -152,6 +153,7 @@ impl EditorApp {
                 self.write_materials_for(&target)?;
                 self.write_lights_for(&target)?;
                 self.write_environment_for(&target)?;
+                self.scene_stamp = Some(crate::import_options::stamp(&target));
                 self.remember(target.clone());
                 Ok(format!("Guardada {target:?}{suffix}"))
             }
@@ -194,6 +196,16 @@ impl EditorApp {
         }
     }
 
+    /// Indica si la escena abierta cambió en disco desde la última carga o
+    /// guardado correctos (E101, ADR-113). Una ruta ausente cuenta como cambio.
+    #[must_use]
+    pub(crate) fn scene_changed_on_disk(&self) -> bool {
+        let Some(saved) = self.scene_stamp else {
+            return false;
+        };
+        !self.path.exists() || crate::import_options::stamp(&self.path) != saved
+    }
+
     /// Recarga la ruta actual; si la lectura falla, el documento no cambia.
     pub(crate) fn reload_document(&mut self) -> bool {
         let path = self.path.clone();
@@ -228,6 +240,7 @@ impl EditorApp {
         self.load_ui();
         self.refresh_guids();
         let (rewritten, broken) = self.rewrite_asset_paths();
+        self.scene_stamp = Some(crate::import_options::stamp(path));
         crate::guids::describe_guid_changes(rewritten, &broken)
     }
 
@@ -304,6 +317,7 @@ impl EditorApp {
         self.drag = CanvasDrag::None;
         self.path = PathBuf::from("scene.json");
         self.path_text = self.path.to_string_lossy().into_owned();
+        self.scene_stamp = None;
         self.discard_preview_for_scene_change(Path::new("scene.json"));
         self.revision += 1;
         self.set_status("Escena nueva");
@@ -353,6 +367,48 @@ mod tests {
         assert!(!app.document.is_dirty());
         assert_eq!(app.recent, recent);
         assert!(app.status_text().contains("Recargada"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_scene_stamp_tracks_loads_saves_and_external_writes() {
+        let ctx = egui::Context::default();
+        let path = temp_scene("stamp");
+        scene_with_entity(&path);
+        let mut app = EditorApp::new(Some(path.clone()), &ctx);
+        assert_eq!(app.scene_stamp, Some(crate::import_options::stamp(&path)));
+        assert!(!app.scene_changed_on_disk());
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        scene_with_entity(&path);
+        assert!(app.scene_changed_on_disk());
+
+        assert!(app.reload_document());
+        assert!(!app.scene_changed_on_disk());
+        assert_eq!(app.scene_stamp, Some(crate::import_options::stamp(&path)));
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        app.apply(EditorCommand::CreateEntity {
+            id: 9,
+            name: Some("Guardada".to_owned()),
+        });
+        assert!(app.save());
+        assert!(!app.scene_changed_on_disk());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_removed_scene_file_is_reported_and_a_new_scene_does_not_warn() {
+        let ctx = egui::Context::default();
+        let path = temp_scene("removed");
+        scene_with_entity(&path);
+        let mut app = EditorApp::new(Some(path.clone()), &ctx);
+        std::fs::remove_file(&path).unwrap();
+        assert!(app.scene_changed_on_disk());
+
+        app.new_document();
+        assert!(!app.scene_changed_on_disk());
+        assert_eq!(app.scene_stamp, None);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

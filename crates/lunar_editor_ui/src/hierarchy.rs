@@ -155,6 +155,19 @@ pub(crate) fn toolbar_ui(app: &mut EditorApp, ui: &mut Ui) {
             ui.colored_label(Color32::YELLOW, "●")
                 .on_hover_text("Cambios sin guardar");
         }
+        if app.scene_changed_on_disk() {
+            let label = if app.document.is_dirty() {
+                "⟳ Recargar desde disco (cambios sin guardar)"
+            } else {
+                "⟳ Recargar desde disco"
+            };
+            let warning = ui
+                .button(label)
+                .on_hover_text("El archivo de escena cambió fuera del editor; recarga para verlo");
+            if warning.clicked() {
+                app.request_reload();
+            }
+        }
     });
 }
 

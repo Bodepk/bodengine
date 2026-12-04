@@ -75,6 +75,7 @@ fn app_at(size: Vec2) -> (Context, EditorApp) {
     let mut app = EditorApp::new(None, &ctx);
     app.path = std::env::temp_dir().join(format!("lunar_audit_{}.json", std::process::id()));
     app.document = EditorDocument::new();
+    app.scene_stamp = None;
     app.view_mode = ViewMode::ThreeD;
     app.shading_mode = ShadingMode::Wireframe;
     app.show_grid3d = true;

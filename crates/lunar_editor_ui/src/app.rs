@@ -64,6 +64,8 @@ pub(crate) struct EditorApp {
     pub(crate) document: EditorDocument,
     pub(crate) path: PathBuf,
     pub(crate) path_text: String,
+    /// Huella de modificación del archivo de escena abierto (E101, ADR-113).
+    pub(crate) scene_stamp: Option<u64>,
     pub(crate) name_buffer: String,
     pub(crate) asset_buffer: String,
     pub(crate) translation: [f32; 3],
@@ -216,17 +218,18 @@ impl EditorApp {
     pub(crate) fn new(path: Option<PathBuf>, ctx: &Context) -> Self {
         let path = path.unwrap_or_else(|| PathBuf::from("scene.json"));
         let mut status = String::from("Listo");
-        let document = match EditorDocument::load_from_path(&path) {
-            Ok(document) => document,
+        let (document, loaded_from_disk) = match EditorDocument::load_from_path(&path) {
+            Ok(document) => (document, true),
             Err(EditorError::Scene(SceneError::Io(_))) => {
                 status = format!("Sin escena en {}; guarda para crearla", path.display());
-                EditorDocument::new()
+                (EditorDocument::new(), false)
             }
             Err(error) => {
                 status = format!("No se pudo abrir {}: {error}", path.display());
-                EditorDocument::new()
+                (EditorDocument::new(), false)
             }
         };
+        let scene_stamp = loaded_from_disk.then(|| crate::import_options::stamp(&path));
         let path_text = path.to_string_lossy().into_owned();
         let settings = crate::settings::load();
         let preview_path_text = if settings.preview_path.is_empty() {
@@ -254,6 +257,7 @@ impl EditorApp {
             document,
             path,
             path_text: path_text.clone(),
+            scene_stamp,
             name_buffer: String::new(),
             asset_buffer: String::from("assets/sprite.png"),
             translation: [0.0; 3],
