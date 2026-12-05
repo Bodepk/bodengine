@@ -263,3 +263,24 @@ fn every_shading_mode_draws_with_primitives_and_lights() {
         assert!(has_text(&output, "Rampa 5"), "falló {}", mode.label());
     }
 }
+
+#[test]
+fn multi_selection_offers_alignment_and_distribution_controls() {
+    let size = Vec2::new(1280.0, 720.0);
+    let (ctx, mut app) = app_at(size);
+    app.create_from_template(EntityTemplate::Empty);
+    app.create_from_template(EntityTemplate::Empty);
+    app.select_clicked(1, false, false);
+    app.select_clicked(2, true, false);
+
+    let output = render(&mut app, &ctx, size);
+    for expected in [
+        "Alinear y distribuir (ADR-117)",
+        "Mín",
+        "Centro",
+        "Máx",
+        "Distribuir",
+    ] {
+        assert!(has_text(&output, expected), "falta '{expected}'");
+    }
+}

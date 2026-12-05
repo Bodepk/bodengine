@@ -2,6 +2,7 @@ use egui::Ui;
 use lunar_editor::EditorCommand;
 use lunar_scenes::Transform;
 
+use crate::align::{AlignMode, Axis};
 use crate::app::{ComponentEdit, EditorApp};
 use crate::components::component_editor_ui;
 use crate::helpers::{
@@ -19,6 +20,46 @@ pub(crate) fn snap_transform_buffers(app: &mut EditorApp) {
     app.translation = app.translation.map(snap_to_grid);
     app.rotation_degrees = app.rotation_degrees.map(snap_degrees);
     app.scale = app.scale.map(snap_scale);
+}
+
+fn arrangement_ui(app: &mut EditorApp, ui: &mut Ui, selection_count: usize) {
+    ui.heading("Alinear y distribuir (ADR-117)");
+    for axis in Axis::ALL {
+        ui.horizontal(|ui| {
+            ui.label(format!("{}:", axis.label()));
+            for (mode, label) in [
+                (AlignMode::Min, "Mín"),
+                (AlignMode::Center, "Centro"),
+                (AlignMode::Max, "Máx"),
+            ] {
+                let response = ui.small_button(label).on_hover_text(format!(
+                    "Alinear al {} de {} (origen local)",
+                    mode.label(),
+                    axis.label()
+                ));
+                if response.clicked() {
+                    app.align_selection(axis, mode);
+                }
+            }
+            let response = ui
+                .add_enabled(
+                    selection_count >= 3,
+                    egui::Button::new("Distribuir").small(),
+                )
+                .on_hover_text(format!(
+                    "Repartir las posiciones intermedias en {} (mínimo 3 entidades)",
+                    axis.label()
+                ));
+            if response.clicked() {
+                app.distribute_selection(axis);
+            }
+        });
+    }
+    ui.label(if app.snap {
+        "Orígenes locales · snap 0.25 activo"
+    } else {
+        "Orígenes locales · sin snap"
+    });
 }
 
 pub(crate) fn inspector_ui(app: &mut EditorApp, ui: &mut Ui) {
@@ -84,6 +125,10 @@ pub(crate) fn inspector_ui(app: &mut EditorApp, ui: &mut Ui) {
     }
 
     ui.separator();
+    if selection_count > 1 {
+        arrangement_ui(app, ui, selection_count);
+        ui.separator();
+    }
     let parent_label = entity
         .parent
         .map_or_else(|| "Ninguno".to_owned(), |parent| format!("#{parent}"));

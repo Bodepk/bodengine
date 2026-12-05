@@ -9,6 +9,7 @@ use lunar_scenes::{
     AnimationClip, Component, SceneEntity, SceneError, Transform, normalize_asset_path,
 };
 
+use crate::align::{AlignMode, Axis};
 use crate::assets::{AssetKind, AssetLibrary, AssetView};
 use crate::canvas::CanvasDrag;
 use crate::editor_flags::{self, FlagMap, MAP_FILE as EDITOR_MAP_FILE};
@@ -1214,6 +1215,16 @@ impl EditorApp {
     /// Pega el portapapeles con ids nuevos en un solo paso de undo (E13).
     pub(crate) fn paste_clipboard(&mut self) {
         crate::commands::paste_clipboard(self);
+    }
+
+    /// Alinea la selección en un eje como un único paso de undo (E104, ADR-117).
+    pub(crate) fn align_selection(&mut self, axis: Axis, mode: AlignMode) {
+        crate::commands::align_selection(self, axis, mode);
+    }
+
+    /// Distribuye la selección en un eje como un único paso de undo (E104, ADR-117).
+    pub(crate) fn distribute_selection(&mut self, axis: Axis) {
+        crate::commands::distribute_selection(self, axis);
     }
 
     /// Guarda la selección actual como plantilla en un solo paso de undo (E15).

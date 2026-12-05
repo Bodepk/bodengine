@@ -5,7 +5,9 @@
 //! preferencias, GPU ni acceso a la bridge.
 
 use lunar_editor::EditorCommand;
+use lunar_scenes::Transform;
 
+use crate::align::{self, AlignMode, Axis};
 use crate::app::EditorApp;
 use crate::helpers::{
     duplicate_pairs, hierarchy_ids, range_ids, remap_for_paste, selection_entities,
@@ -127,6 +129,89 @@ pub(crate) fn paste_clipboard(app: &mut EditorApp) {
     }
 }
 
+/// Alinea la selección en un eje como un único paso de undo (E104, ADR-117).
+pub(crate) fn align_selection(app: &mut EditorApp, axis: Axis, mode: AlignMode) {
+    if !app.ensure_editable() {
+        return;
+    }
+    let ids = app.document.selection().to_vec();
+    if ids.len() < 2 {
+        app.set_status("Selecciona al menos 2 entidades para alinear");
+        return;
+    }
+    let originals = selected_transforms(app, &ids);
+    let next = align::align(&originals, axis, mode, app.snap);
+    commit_arrangement(
+        app,
+        next,
+        format!(
+            "Alineadas {} entidad(es) en {} ({})",
+            ids.len(),
+            axis.label(),
+            mode.label()
+        ),
+        format!("La selección ya estaba alineada en {}", axis.label()),
+    );
+}
+
+/// Distribuye la selección en un eje como un único paso de undo (E104, ADR-117).
+pub(crate) fn distribute_selection(app: &mut EditorApp, axis: Axis) {
+    if !app.ensure_editable() {
+        return;
+    }
+    let ids = app.document.selection().to_vec();
+    if ids.len() < 3 {
+        app.set_status("Selecciona al menos 3 entidades para distribuir");
+        return;
+    }
+    let originals = selected_transforms(app, &ids);
+    let next = align::distribute(&originals, axis, app.snap);
+    commit_arrangement(
+        app,
+        next,
+        format!("Distribuidas {} entidad(es) en {}", ids.len(), axis.label()),
+        format!("La selección ya estaba distribuida en {}", axis.label()),
+    );
+}
+
+fn selected_transforms(app: &EditorApp, ids: &[u64]) -> Vec<(u64, Transform)> {
+    selection_entities(app.document.scene(), ids)
+        .into_iter()
+        .map(|entity| (entity.id, entity.transform))
+        .collect()
+}
+
+fn commit_arrangement(
+    app: &mut EditorApp,
+    next: Vec<(u64, Transform)>,
+    success: String,
+    noop: String,
+) {
+    let scene = app.document.scene();
+    let changes: Vec<(u64, Transform)> = next
+        .into_iter()
+        .filter(|(id, transform)| {
+            scene
+                .entities
+                .iter()
+                .find(|entity| entity.id == *id)
+                .is_some_and(|entity| entity.transform != *transform)
+        })
+        .collect();
+    if changes.is_empty() {
+        app.set_status(noop);
+        return;
+    }
+    if app
+        .try_apply(EditorCommand::SetTransforms {
+            transforms: changes,
+        })
+        .is_ok()
+    {
+        app.set_status(success);
+    }
+}
+
 #[must_use]
 pub(crate) fn has_clipboard(app: &EditorApp) -> bool {
     !app.clipboard.is_empty()
@@ -151,6 +236,138 @@ mod tests {
                 .expect("crear entidad");
         }
         app
+    }
+
+    fn place_x(app: &mut EditorApp, id: u64, x: f32) {
+        app.apply(EditorCommand::SetTransform {
+            id,
+            transform: Transform {
+                translation: [x, 0.0, 0.0],
+                ..Transform::default()
+            },
+        });
+    }
+
+    fn position(app: &EditorApp, id: u64) -> [f32; 3] {
+        app.document
+            .scene()
+            .entities
+            .iter()
+            .find(|entity| entity.id == id)
+            .expect("entidad")
+            .transform
+            .translation
+    }
+
+    #[test]
+    fn align_selection_is_one_undo_step_and_keeps_the_selection() {
+        let mut app = app_with_entities();
+        place_x(&mut app, 1, 1.0);
+        place_x(&mut app, 2, 3.0);
+        place_x(&mut app, 3, 8.0);
+        app.document.select(&[1, 2, 3]);
+        let history = app.document.undo_len();
+        let revision = app.revision;
+
+        app.align_selection(Axis::X, AlignMode::Max);
+
+        assert_eq!(app.document.undo_len(), history + 1);
+        assert_eq!(app.revision, revision + 1);
+        assert_eq!(app.document.selection(), &[1, 2, 3]);
+        assert_eq!(position(&app, 1)[0], 8.0);
+        assert_eq!(position(&app, 2)[0], 8.0);
+        assert_eq!(position(&app, 3)[0], 8.0);
+        assert!(app.status.contains("Alineadas 3"));
+
+        app.undo();
+        assert_eq!(position(&app, 1)[0], 1.0);
+        assert_eq!(position(&app, 2)[0], 3.0);
+        assert_eq!(position(&app, 3)[0], 8.0);
+    }
+
+    #[test]
+    fn distribute_selection_is_one_undo_step() {
+        let mut app = app_with_entities();
+        place_x(&mut app, 1, 0.0);
+        place_x(&mut app, 2, 10.0);
+        place_x(&mut app, 3, 2.0);
+        app.document.select(&[1, 2, 3]);
+        let history = app.document.undo_len();
+
+        app.distribute_selection(Axis::X);
+
+        assert_eq!(app.document.undo_len(), history + 1);
+        assert_eq!(position(&app, 1)[0], 0.0);
+        assert_eq!(position(&app, 2)[0], 10.0);
+        assert_eq!(position(&app, 3)[0], 5.0);
+        assert!(app.status.contains("Distribuidas 3"));
+
+        app.undo();
+        assert_eq!(position(&app, 3)[0], 2.0);
+    }
+
+    #[test]
+    fn arrangement_without_changes_does_not_touch_history() {
+        let mut app = app_with_entities();
+        place_x(&mut app, 1, 4.0);
+        place_x(&mut app, 2, 4.0);
+        place_x(&mut app, 3, 4.0);
+        app.document.select(&[1, 2, 3]);
+        let history = app.document.undo_len();
+        let revision = app.revision;
+
+        app.align_selection(Axis::X, AlignMode::Center);
+
+        assert_eq!(app.document.undo_len(), history);
+        assert_eq!(app.revision, revision);
+        assert!(app.status.contains("ya estaba alineada"));
+    }
+
+    #[test]
+    fn arrangement_applies_the_existing_snap() {
+        let mut app = app_with_entities();
+        app.snap = true;
+        place_x(&mut app, 1, 0.1);
+        place_x(&mut app, 2, 1.0);
+        app.document.select(&[1, 2]);
+
+        app.align_selection(Axis::X, AlignMode::Center);
+
+        assert_eq!(position(&app, 1)[0], 0.5);
+        assert_eq!(position(&app, 2)[0], 0.5);
+    }
+
+    #[test]
+    fn arrangement_rejects_a_locked_target_without_history() {
+        let mut app = app_with_entities();
+        place_x(&mut app, 1, 1.0);
+        place_x(&mut app, 2, 3.0);
+        place_x(&mut app, 3, 8.0);
+        app.document.select(&[1, 2, 3]);
+        crate::editor_flags::set_locked(&mut app.entity_flags, 2, true);
+        let history = app.document.undo_len();
+
+        app.align_selection(Axis::X, AlignMode::Min);
+
+        assert_eq!(app.document.undo_len(), history);
+        assert_eq!(position(&app, 1)[0], 1.0);
+        assert_eq!(position(&app, 2)[0], 3.0);
+        assert!(app.status.contains("bloqueada"));
+    }
+
+    #[test]
+    fn arrangement_requires_the_minimum_selection() {
+        let mut app = app_with_entities();
+        app.document.select(&[1]);
+        let history = app.document.undo_len();
+        app.align_selection(Axis::X, AlignMode::Min);
+        assert_eq!(app.document.undo_len(), history);
+        assert!(app.status.contains("al menos 2"));
+
+        app.document.select(&[1, 2]);
+        app.distribute_selection(Axis::X);
+        assert_eq!(app.document.undo_len(), history);
+        assert!(app.status.contains("al menos 3"));
     }
 
     #[test]

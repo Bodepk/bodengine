@@ -4,6 +4,7 @@
 //! jerarquía y el inspector, y delega cada cambio a `lunar_editor`. No crea
 //! dispositivos GPU propios ni expone `wgpu` en su API.
 
+mod align;
 mod app;
 mod assets;
 #[cfg(test)]
