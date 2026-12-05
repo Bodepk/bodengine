@@ -11,6 +11,7 @@ use lunar_scenes::{
 
 use crate::assets::{AssetKind, AssetLibrary, AssetView};
 use crate::canvas::CanvasDrag;
+use crate::editor_flags::{self, FlagMap, MAP_FILE as EDITOR_MAP_FILE};
 use crate::environment::Environment;
 use crate::file_picker::FilePicker;
 use crate::helpers::{
@@ -147,6 +148,8 @@ pub(crate) struct EditorApp {
     light_undo: Vec<LightMap>,
     light_redo: Vec<LightMap>,
     light_map_stamp: u64,
+    /// Banderas editor-owned de ocultar y bloquear por entidad (E103, ADR-116).
+    pub(crate) entity_flags: FlagMap,
     /// Entorno del viewport y su historial paralelo (E50, ADR-051).
     pub(crate) environment: Environment,
     environment_undo: Vec<Environment>,
@@ -322,6 +325,7 @@ impl EditorApp {
             light_undo: Vec::new(),
             light_redo: Vec::new(),
             light_map_stamp: 0,
+            entity_flags: FlagMap::new(),
             environment: Environment::default(),
             environment_undo: Vec::new(),
             environment_redo: Vec::new(),
@@ -384,6 +388,7 @@ impl EditorApp {
         app.load_scripts();
         app.load_materials();
         app.load_lights();
+        app.load_editor_flags();
         app.load_environment();
         app.load_ui();
         app
@@ -630,6 +635,64 @@ impl EditorApp {
             }
             Err(error) => Err(format!("No se pudo guardar {}: {error}", sidecar.display())),
         }
+    }
+
+    /// Ruta del fichero lateral de banderas junto a la escena actual.
+    pub(crate) fn editor_flags_path(&self) -> PathBuf {
+        crate::scripts::sidecar_path(&self.path, EDITOR_MAP_FILE)
+    }
+
+    /// Lee las banderas sin mutar la escena ni marcar cambios (ADR-116).
+    pub(crate) fn load_editor_flags(&mut self) {
+        let text = std::fs::read_to_string(self.editor_flags_path()).unwrap_or_default();
+        let mut map = editor_flags::decode(&text);
+        let ids: Vec<u64> = self
+            .document
+            .scene()
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect();
+        editor_flags::retain(&mut map, &ids);
+        self.entity_flags = map;
+    }
+
+    pub(crate) fn write_editor_flags_for(&mut self, path: &Path) -> Result<(), String> {
+        let sidecar = crate::scripts::sidecar_path(path, EDITOR_MAP_FILE);
+        crate::scripts::atomic_write(&sidecar, &editor_flags::encode(&self.entity_flags))
+            .map_err(|error| format!("No se pudo guardar {}: {error}", sidecar.display()))
+    }
+
+    #[must_use]
+    pub(crate) fn entity_hidden(&self, id: u64) -> bool {
+        editor_flags::is_hidden(&self.entity_flags, id)
+    }
+
+    #[must_use]
+    pub(crate) fn entity_locked(&self, id: u64) -> bool {
+        editor_flags::is_locked(&self.entity_flags, id)
+    }
+
+    /// Alterna la visibilidad sin crear historial ni marcar la escena sucia.
+    pub(crate) fn toggle_entity_hidden(&mut self, id: u64) {
+        let hidden = !self.entity_hidden(id);
+        editor_flags::set_hidden(&mut self.entity_flags, id, hidden);
+        self.set_status(if hidden {
+            format!("Entidad #{id} oculta")
+        } else {
+            format!("Entidad #{id} visible")
+        });
+    }
+
+    /// Alterna el bloqueo sin crear historial ni marcar la escena sucia.
+    pub(crate) fn toggle_entity_locked(&mut self, id: u64) {
+        let locked = !self.entity_locked(id);
+        editor_flags::set_locked(&mut self.entity_flags, id, locked);
+        self.set_status(if locked {
+            format!("Entidad #{id} bloqueada")
+        } else {
+            format!("Entidad #{id} desbloqueada")
+        });
     }
 
     fn restore_lights(&mut self, snapshot: LightMap) {
@@ -947,6 +1010,14 @@ impl EditorApp {
         if !self.ensure_editable() {
             return Err("Detén la simulación antes de editar".to_owned());
         }
+        if let Some(id) = editor_flags::command_targets(&command)
+            .into_iter()
+            .find(|id| self.entity_locked(*id))
+        {
+            let message = format!("No se puede editar #{id}: la entidad está bloqueada");
+            self.set_status_level(crate::status::Level::Warn, message.clone());
+            return Err(message);
+        }
         match self.document.apply(command) {
             Ok(()) => {
                 self.revision += 1;
@@ -964,6 +1035,7 @@ impl EditorApp {
                 self.script_map.retain(&ids);
                 self.material_map.retain(&ids);
                 self.light_map.retain(&ids);
+                editor_flags::retain(&mut self.entity_flags, &ids);
                 Ok(())
             }
             Err(error) => {
@@ -3210,6 +3282,96 @@ mod tests {
         assert_eq!(app.inspector_width, layout::INSPECTOR_RANGE.0);
         assert_eq!(app.console_height, layout::CONSOLE_RANGE.1);
         assert!(!app.sync_panel_sizes(10.0, 1000.0, 10.0, 1000.0));
+    }
+
+    #[test]
+    fn editor_flags_persist_only_on_explicit_save_and_clear_on_new_scene() {
+        let ctx = Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        let root = std::env::temp_dir().join(format!("lunar_flags_app_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let path = root.join("scene.json");
+        app.path = path.clone();
+        app.document = EditorDocument::new();
+        app.apply(EditorCommand::CreateEntity { id: 1, name: None });
+        app.apply(EditorCommand::CreateEntity { id: 2, name: None });
+        let history = app.document.undo_len();
+
+        app.toggle_entity_hidden(1);
+        app.toggle_entity_locked(2);
+        assert!(app.entity_hidden(1));
+        assert!(app.entity_locked(2));
+        assert_eq!(app.document.undo_len(), history);
+        assert!(!app.editor_flags_path().exists());
+
+        assert!(app.save_to(path.clone()));
+        let sidecar = std::fs::read_to_string(app.editor_flags_path()).expect("sidecar");
+        assert_eq!(
+            sidecar,
+            "# lunar editor.map.txt (ADR-116)\nhidden=1\nlocked=2\n"
+        );
+        assert!(!app.document.is_dirty());
+
+        app.toggle_entity_hidden(2);
+        assert!(app.entity_hidden(2));
+        assert!(!app.document.is_dirty());
+        let sidecar = std::fs::read_to_string(app.editor_flags_path()).expect("sidecar");
+        assert_eq!(
+            sidecar,
+            "# lunar editor.map.txt (ADR-116)\nhidden=1\nlocked=2\n"
+        );
+
+        let mut loaded = fresh_app();
+        loaded.path = path;
+        loaded.apply(EditorCommand::CreateEntity { id: 1, name: None });
+        loaded.apply(EditorCommand::CreateEntity { id: 2, name: None });
+        loaded.load_editor_flags();
+        assert!(loaded.entity_hidden(1));
+        assert!(loaded.entity_locked(2));
+
+        loaded.new_document();
+        assert!(loaded.entity_flags.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn commands_targeting_locked_entities_are_rejected() {
+        let mut app = fresh_app();
+        app.apply(EditorCommand::CreateEntity { id: 1, name: None });
+        app.apply(EditorCommand::CreateEntity { id: 2, name: None });
+        app.toggle_entity_locked(2);
+        let history = app.document.undo_len();
+
+        let error = app
+            .try_apply(EditorCommand::RenameEntity {
+                id: 2,
+                name: Some("Bloqueada".to_owned()),
+            })
+            .expect_err("la entidad bloqueada no se renombra");
+        assert!(error.contains("bloqueada"), "{error}");
+        assert_eq!(app.document.undo_len(), history);
+        assert_ne!(
+            app.document.scene().entities[1].name.as_deref(),
+            Some("Bloqueada")
+        );
+
+        let error = app
+            .try_apply(EditorCommand::SetParent {
+                id: 1,
+                parent: Some(2),
+            })
+            .expect_err("no se puede colgar de una entidad bloqueada");
+        assert!(error.contains("bloqueada"), "{error}");
+
+        app.toggle_entity_hidden(1);
+        app.apply(EditorCommand::RenameEntity {
+            id: 1,
+            name: Some("Oculta".to_owned()),
+        });
+        assert_eq!(
+            app.document.scene().entities[0].name.as_deref(),
+            Some("Oculta")
+        );
     }
 
     #[test]

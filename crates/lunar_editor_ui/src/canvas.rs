@@ -285,6 +285,9 @@ fn paint_grid(ui: &mut Ui, rect: Rect, view: View) {
 fn collect_items(app: &EditorApp, rect: Rect, view: View) -> Vec<DrawItem> {
     let mut items = Vec::new();
     for entity in &app.document.scene().entities {
+        if app.entity_hidden(entity.id) {
+            continue;
+        }
         let transform = app
             .preview
             .get(&entity.id)
@@ -916,6 +919,9 @@ fn handle_at(
 fn entity_at(app: &EditorApp, pointer: Pos2, view: View, rect: Rect) -> Option<u64> {
     let world = screen_to_world(pointer, rect, view);
     for entity in app.document.scene().entities.iter().rev() {
+        if app.entity_hidden(entity.id) {
+            continue;
+        }
         let image = entity.components.iter().find_map(Component::asset_path);
         let dimensions = image.and_then(|asset| app.assets.dimensions(asset));
         let transform = app
@@ -1385,6 +1391,27 @@ mod tests {
             TransformSpace::Global,
             None
         ));
+    }
+
+    #[test]
+    fn hidden_entities_are_excluded_from_2d_draw_picking_and_fit() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.document = lunar_editor::EditorDocument::new();
+        app.apply(EditorCommand::CreateEntity {
+            id: 1,
+            name: Some("Oculta".to_owned()),
+        });
+        let view = View {
+            center: [0.0, 0.0],
+            zoom: 50.0,
+        };
+        assert_eq!(collect_items(&app, rect(), view).len(), 1);
+        assert_eq!(entity_at(&app, rect().center(), view, rect()), Some(1));
+
+        app.toggle_entity_hidden(1);
+        assert!(collect_items(&app, rect(), view).is_empty());
+        assert_eq!(entity_at(&app, rect().center(), view, rect()), None);
     }
 
     #[test]

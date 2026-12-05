@@ -670,6 +670,7 @@ pub(crate) fn entity_at(
         .scene()
         .entities
         .iter()
+        .filter(|entity| !app.entity_hidden(entity.id))
         .find(|entity| {
             let transform = displayed_transform(app, entity);
             if is_marker(entity) {
@@ -807,7 +808,7 @@ fn paint_entities(app: &EditorApp, ui: &mut Ui, rect: Rect, camera: Camera3D) {
         };
         let mut faces = Vec::new();
         for entity in &app.document.scene().entities {
-            if is_marker(entity) {
+            if app.entity_hidden(entity.id) || is_marker(entity) {
                 continue;
             }
             let transform = displayed_transform(app, entity);
@@ -835,6 +836,9 @@ fn paint_entities(app: &EditorApp, ui: &mut Ui, rect: Rect, camera: Camera3D) {
         }
     }
     for entity in &app.document.scene().entities {
+        if app.entity_hidden(entity.id) {
+            continue;
+        }
         let transform = displayed_transform(app, entity);
         let selected = app.document.selection().contains(&entity.id);
         let color = if is_marker(entity) {
@@ -1049,6 +1053,7 @@ fn fit_points(app: &EditorApp) -> Vec<[f32; 3]> {
         .scene()
         .entities
         .iter()
+        .filter(|entity| !app.entity_hidden(entity.id))
         .filter(|entity| selection.is_empty() || selection.contains(&entity.id))
         .flat_map(|entity| box_corners(displayed_transform(app, entity)))
         .collect()
@@ -1909,5 +1914,23 @@ mod tests {
             "{lit:?}"
         );
         assert!(solid.iter().all(|face| face.color == Color32::WHITE));
+    }
+
+    #[test]
+    fn hidden_entities_are_excluded_from_3d_picking_and_fit() {
+        let ctx = egui::Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.document = EditorDocument::new();
+        app.apply(EditorCommand::CreateEntity {
+            id: 1,
+            name: Some("Oculta".to_owned()),
+        });
+        let camera = Camera3D::default();
+        assert_eq!(entity_at(&app, camera, rect(), rect().center()), Some(1));
+        assert_eq!(fit_points(&app).len(), 8);
+
+        app.toggle_entity_hidden(1);
+        assert_eq!(entity_at(&app, camera, rect(), rect().center()), None);
+        assert!(fit_points(&app).is_empty());
     }
 }

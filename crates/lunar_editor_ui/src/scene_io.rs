@@ -113,6 +113,7 @@ impl EditorApp {
                     .and_then(|()| self.write_lights_for(&path))
                     .and_then(|()| self.write_environment_for(&path))
                     .and_then(|()| self.write_ui_for(&path))
+                    .and_then(|()| self.write_editor_flags_for(&path))
                 {
                     Ok(()) => {
                         self.scene_stamp = Some(crate::import_options::stamp(&path));
@@ -153,6 +154,7 @@ impl EditorApp {
                 self.write_materials_for(&target)?;
                 self.write_lights_for(&target)?;
                 self.write_environment_for(&target)?;
+                self.write_editor_flags_for(&target)?;
                 self.scene_stamp = Some(crate::import_options::stamp(&target));
                 self.remember(target.clone());
                 Ok(format!("Guardada {target:?}{suffix}"))
@@ -236,6 +238,7 @@ impl EditorApp {
         self.load_scripts();
         self.load_materials();
         self.load_lights();
+        self.load_editor_flags();
         self.load_environment();
         self.load_ui();
         self.refresh_guids();
@@ -307,6 +310,7 @@ impl EditorApp {
         self.material_undo.clear();
         self.material_redo.clear();
         self.material_map_stamp = 0;
+        self.entity_flags.clear();
         self.ui_document = UiDocument::default();
         self.ui_undo.clear();
         self.ui_redo.clear();

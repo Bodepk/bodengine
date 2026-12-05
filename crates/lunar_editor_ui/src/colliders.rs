@@ -99,6 +99,9 @@ pub(crate) fn paint_colliders2d(app: &EditorApp, ui: &mut Ui, rect: Rect, view: 
     }
     let painter = ui.painter();
     for entity in &app.document.scene().entities {
+        if app.entity_hidden(entity.id) {
+            continue;
+        }
         let Some((shape, body)) = collider2(entity) else {
             continue;
         };
@@ -179,6 +182,9 @@ pub(crate) fn paint_colliders3d(app: &EditorApp, ui: &mut Ui, rect: Rect, camera
     }
     let painter = ui.painter();
     for entity in &app.document.scene().entities {
+        if app.entity_hidden(entity.id) {
+            continue;
+        }
         let Some((shape, body)) = collider3(entity) else {
             continue;
         };

@@ -364,21 +364,49 @@ fn entity_row(
         return;
     };
     let selected = app.document.selection().contains(&id);
+    let hidden = app.entity_hidden(id);
+    let locked = app.entity_locked(id);
     let indent = "    ".repeat(depth);
     let label = format!(
         "{indent}{}  #{id}",
         entity.name.unwrap_or_else(|| "—".to_owned())
     );
-    let response = ui.selectable_label(selected, label);
+    ui.horizontal(|ui| {
+        let text = if hidden {
+            egui::RichText::new(label)
+                .color(Color32::from_gray(130))
+                .italics()
+        } else {
+            egui::RichText::new(label)
+        };
+        let response = ui.selectable_label(selected, text);
 
-    if response.clicked() {
-        let (ctrl, shift) = ui.input(|input| (input.modifiers.ctrl, input.modifiers.shift));
-        app.select_clicked(id, ctrl, shift);
-    }
-    if response.drag_started() {
-        DragAndDrop::set_payload(ui.ctx(), format!("{ENTITY_PAYLOAD_PREFIX}{id}"));
-    }
-    handle_entity_drop(app, ui, response.rect, id);
+        if response.clicked() {
+            let (ctrl, shift) = ui.input(|input| (input.modifiers.ctrl, input.modifiers.shift));
+            app.select_clicked(id, ctrl, shift);
+        }
+        if response.drag_started() {
+            DragAndDrop::set_payload(ui.ctx(), format!("{ENTITY_PAYLOAD_PREFIX}{id}"));
+        }
+        handle_entity_drop(app, ui, response.rect, id);
+
+        let hide_label = if hidden { "Mostrar" } else { "Ocultar" };
+        if ui
+            .small_button(hide_label)
+            .on_hover_text("Oculta la entidad en los viewports y en el encuadre")
+            .clicked()
+        {
+            app.toggle_entity_hidden(id);
+        }
+        let lock_label = if locked { "Desbloquear" } else { "Bloquear" };
+        if ui
+            .small_button(lock_label)
+            .on_hover_text("Impide editar la entidad desde comandos y gizmos")
+            .clicked()
+        {
+            app.toggle_entity_locked(id);
+        }
+    });
 
     for child in child_ids(app.document.scene(), id) {
         entity_row(app, ui, child, depth + 1, visible);

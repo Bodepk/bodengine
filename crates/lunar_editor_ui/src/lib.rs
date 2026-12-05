@@ -17,6 +17,7 @@ mod console;
 mod dialogs;
 mod dnd;
 mod draw;
+mod editor_flags;
 mod environment;
 mod file_picker;
 mod gizmo;
