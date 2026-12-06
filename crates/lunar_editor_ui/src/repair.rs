@@ -1,4 +1,4 @@
-//! Reparación explícita de dependencias de assets y GUIDs (E106, ADR-119).
+//! Reparación explícita de dependencias de assets y GUIDs (E106/E108, ADR-119/122).
 //!
 //! La detección es pura y no modifica nada: la GUI decide qué reemplazo usar y
 //! cada reparación se envía como un comando atómico con undo.
@@ -15,10 +15,33 @@ use crate::guids::{self, GuidIndex};
 use crate::ui::UiDocument;
 
 /// Origen de una dependencia rota.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DependencyTarget {
     Scene,
     Ui,
+    Prefab(String),
+}
+
+impl DependencyTarget {
+    fn is_ui(&self) -> bool {
+        matches!(self, Self::Ui)
+    }
+
+    fn scope_label(&self) -> String {
+        match self {
+            Self::Scene => "Escena".to_owned(),
+            Self::Ui => "UI".to_owned(),
+            Self::Prefab(name) => format!("Plantilla «{name}»"),
+        }
+    }
+
+    fn place(&self) -> &'static str {
+        match self {
+            Self::Scene => "entidad(es)",
+            Self::Ui => "widget(s)",
+            Self::Prefab(_) => "referencia(s) de plantilla",
+        }
+    }
 }
 
 /// Grupo de referencias rotas que comparten reemplazo.
@@ -35,8 +58,8 @@ pub(crate) struct BrokenDependency {
     pub(crate) label: String,
 }
 
-/// Referencias rotas de la escena principal y del documento de UI, agrupadas
-/// por tipo y referencia. No edita la escena ni el índice.
+/// Referencias rotas de la escena principal, las plantillas de prefab y el
+/// documento de UI, agrupadas por destino, tipo y referencia. No edita nada.
 #[must_use]
 pub(crate) fn broken_dependencies(
     scene: &Scene,
@@ -74,6 +97,35 @@ pub(crate) fn broken_dependencies(
         }
     }
 
+    for prefab in &scene.prefabs {
+        for entity in &prefab.entities {
+            for component in &entity.components {
+                let Some(path) = component.asset_path() else {
+                    continue;
+                };
+                let Some(expected) = component_kind(component) else {
+                    continue;
+                };
+                if path.is_empty() || asset_exists(path, entries, guids) {
+                    continue;
+                }
+                let key = format!("prefab:{}:{}:{path}", prefab.name, kind_key(expected));
+                grouped
+                    .entry(key)
+                    .or_insert_with(|| {
+                        (
+                            DependencyTarget::Prefab(prefab.name.clone()),
+                            path.to_owned(),
+                            expected,
+                            BTreeSet::new(),
+                        )
+                    })
+                    .3
+                    .insert(format!("#{}", entity.id));
+            }
+        }
+    }
+
     if !guids.is_empty() {
         for widget in &ui.widgets {
             let Some(asset) = widget.asset_guid.as_deref() else {
@@ -102,20 +154,13 @@ pub(crate) fn broken_dependencies(
         .into_iter()
         .map(|(key, (target, reference, expected, usages))| {
             let usages: Vec<&str> = usages.iter().map(String::as_str).collect();
-            let place = if target == DependencyTarget::Scene {
-                "entidad(es)"
-            } else {
-                "widget(s)"
-            };
             let label = format!(
-                "{} · {} «{}» · {} {place}: {}",
-                match target {
-                    DependencyTarget::Scene => "Escena",
-                    DependencyTarget::Ui => "UI",
-                },
+                "{} · {} «{}» · {} {}: {}",
+                target.scope_label(),
                 kind_label(expected),
                 reference,
                 usages.len(),
+                target.place(),
                 usages.join(", "),
             );
             BrokenDependency {
@@ -140,9 +185,7 @@ pub(crate) fn candidates(
     entries
         .iter()
         .filter(|entry| entry.kind == dependency.expected)
-        .filter(|entry| {
-            dependency.target != DependencyTarget::Ui || guids.guid_for(&entry.path).is_some()
-        })
+        .filter(|entry| !dependency.target.is_ui() || guids.guid_for(&entry.path).is_some())
         .map(|entry| entry.path.clone())
         .collect()
 }
@@ -171,7 +214,7 @@ pub(crate) fn apply_dependency(
         ));
     }
 
-    match dependency.target {
+    match &dependency.target {
         DependencyTarget::Scene => {
             let changes = scene_changes(app.document.scene(), dependency, replacement);
             if changes.is_empty() {
@@ -179,6 +222,22 @@ pub(crate) fn apply_dependency(
             }
             let count = changes.len();
             app.try_apply(EditorCommand::SetComponents { changes })?;
+            app.repair_choices.remove(&dependency.key);
+            Ok(count)
+        }
+        DependencyTarget::Prefab(name) => {
+            let (entities, count) =
+                prefab_changes(app.document.scene(), name, dependency, replacement)
+                    .ok_or_else(|| format!("La plantilla «{name}» ya no existe"))?;
+            if count == 0 {
+                return Err(format!(
+                    "La referencia ya no existe en la plantilla «{name}»"
+                ));
+            }
+            app.try_apply(EditorCommand::UpdatePrefab {
+                name: name.clone(),
+                entities,
+            })?;
             app.repair_choices.remove(&dependency.key);
             Ok(count)
         }
@@ -405,8 +464,7 @@ fn valid_choice(app: &EditorApp, dependency: &BrokenDependency, choice: &str) ->
         .find(|entry| entry.path == choice)
         .is_some_and(|entry| {
             entry.kind == dependency.expected
-                && (dependency.target != DependencyTarget::Ui
-                    || app.guid_index.guid_for(&entry.path).is_some())
+                && (!dependency.target.is_ui() || app.guid_index.guid_for(&entry.path).is_some())
         })
 }
 
@@ -430,6 +488,28 @@ fn scene_changes(
         }
     }
     changes
+}
+
+fn prefab_changes(
+    scene: &Scene,
+    name: &str,
+    dependency: &BrokenDependency,
+    replacement: &str,
+) -> Option<(Vec<lunar_scenes::SceneEntity>, usize)> {
+    let prefab = scene.prefabs.iter().find(|prefab| prefab.name == name)?;
+    let mut entities = prefab.entities.clone();
+    let mut count = 0;
+    for entity in &mut entities {
+        for component in &mut entity.components {
+            if component.asset_path() == Some(dependency.reference.as_str())
+                && component_kind(component) == Some(dependency.expected)
+            {
+                *component = guids::with_asset_path(component, replacement);
+                count += 1;
+            }
+        }
+    }
+    Some((entities, count))
 }
 
 fn asset_exists(asset: &str, entries: &[AssetEntry], guids: &GuidIndex) -> bool {
@@ -476,7 +556,7 @@ mod tests {
     use super::*;
     use egui::Context;
     use lunar_editor::EditorDocument;
-    use lunar_scenes::{SceneEntity, SpriteMeta};
+    use lunar_scenes::{Prefab, SceneEntity, SpriteMeta};
     use std::fs;
 
     fn entry(path: &str, kind: AssetKind) -> AssetEntry {
@@ -546,6 +626,129 @@ mod tests {
             .find(|dependency| dependency.expected == AssetKind::Audio)
             .expect("grupo de audio");
         assert!(audio.label.contains("#2"), "{}", audio.label);
+    }
+
+    #[test]
+    fn broken_prefab_templates_form_their_own_groups() {
+        let mut scene = Scene::new();
+        for name in ["enemigo", "torre"] {
+            let mut entity = SceneEntity::new(1);
+            entity.components.push(Component::Image {
+                asset: "perdido.png".to_owned(),
+            });
+            scene.prefabs.push(Prefab {
+                name: name.to_owned(),
+                entities: vec![entity],
+            });
+        }
+
+        let dependencies = broken_dependencies(
+            &scene,
+            &[entry("ok.png", AssetKind::Image)],
+            &GuidIndex::default(),
+            &UiDocument::default(),
+        );
+
+        assert_eq!(dependencies.len(), 2);
+        assert!(dependencies.iter().all(|dependency| {
+            matches!(&dependency.target, DependencyTarget::Prefab(name) if name == "enemigo" || name == "torre")
+        }));
+        assert!(dependencies.iter().all(|dependency| {
+            dependency.key.starts_with("prefab:")
+                && dependency.label.contains("Plantilla «")
+                && dependency.label.contains("referencia(s) de plantilla")
+        }));
+    }
+
+    #[test]
+    fn repairing_a_prefab_group_is_one_undo_step_and_leaves_scene_entities_alone() {
+        let mut app = app_with_document();
+        app.assets.entries = vec![entry("ok.png", AssetKind::Image)];
+        let mut template = SceneEntity::new(1);
+        template.components.push(Component::Image {
+            asset: "perdido.png".to_owned(),
+        });
+        app.document
+            .apply(EditorCommand::SavePrefab {
+                name: "enemigo".to_owned(),
+                entities: vec![template],
+            })
+            .expect("guardar plantilla");
+        app.document
+            .apply(EditorCommand::CreateEntity { id: 7, name: None })
+            .expect("crear entidad");
+        app.document
+            .apply(EditorCommand::AddComponent {
+                id: 7,
+                component: Component::Image {
+                    asset: "perdido.png".to_owned(),
+                },
+            })
+            .expect("añadir imagen");
+
+        let dependencies = broken_dependencies(
+            app.document.scene(),
+            &app.assets.entries,
+            &app.guid_index,
+            &app.ui_document,
+        );
+        assert_eq!(dependencies.len(), 2);
+        let prefab = dependencies
+            .iter()
+            .find(|dependency| {
+                matches!(&dependency.target, DependencyTarget::Prefab(name) if name == "enemigo")
+            })
+            .expect("grupo de plantilla");
+        let history = app.document.undo_len();
+
+        let count = apply_dependency(&mut app, prefab, "ok.png").expect("reparar plantilla");
+
+        assert_eq!(count, 1);
+        assert_eq!(app.document.undo_len(), history + 1);
+        assert_eq!(
+            app.document.scene().prefabs[0].entities[0].components[0].asset_path(),
+            Some("ok.png")
+        );
+        assert_eq!(
+            app.document.scene().entities[0].components[0].asset_path(),
+            Some("perdido.png")
+        );
+    }
+
+    #[test]
+    fn a_missing_prefab_fails_without_touching_the_scene() {
+        let mut app = app_with_document();
+        app.assets.entries = vec![entry("ok.png", AssetKind::Image)];
+        let mut template = SceneEntity::new(1);
+        template.components.push(Component::Image {
+            asset: "perdido.png".to_owned(),
+        });
+        app.document
+            .apply(EditorCommand::SavePrefab {
+                name: "enemigo".to_owned(),
+                entities: vec![template],
+            })
+            .expect("guardar plantilla");
+        let dependencies = broken_dependencies(
+            app.document.scene(),
+            &app.assets.entries,
+            &app.guid_index,
+            &app.ui_document,
+        );
+        app.document
+            .apply(EditorCommand::DeletePrefab {
+                name: "enemigo".to_owned(),
+            })
+            .expect("borrar plantilla");
+        let before = app.document.scene().clone();
+        let history = app.document.undo_len();
+
+        let error =
+            apply_dependency(&mut app, &dependencies[0], "ok.png").expect_err("sin plantilla");
+
+        assert!(error.contains("ya no existe"));
+        assert_eq!(app.document.scene(), &before);
+        assert_eq!(app.document.undo_len(), history);
     }
 
     #[test]

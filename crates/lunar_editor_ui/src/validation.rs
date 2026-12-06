@@ -180,6 +180,24 @@ pub(crate) fn validate(
                 format!("Plantilla «{}»: id duplicado #{id}", prefab.name),
             ));
         }
+        for entity in &prefab.entities {
+            for component in &entity.components {
+                let Some(asset) = component
+                    .asset_path()
+                    .filter(|path| !path.is_empty() && !asset_exists(path, entries, guids))
+                else {
+                    continue;
+                };
+                issues.push(Issue::warn(
+                    IssueCategory::Prefab,
+                    None,
+                    format!(
+                        "Plantilla «{}»: asset no encontrado «{}»",
+                        prefab.name, asset
+                    ),
+                ));
+            }
+        }
     }
 
     for entity in &scene.entities {
@@ -491,7 +509,9 @@ mod tests {
     use super::*;
     use crate::scripts::Binding;
     use crate::ui::UiDocument;
-    use lunar_scenes::{AnimationClip, BodyType, SceneEntity, Shape2D, Shape3D, SpriteMeta};
+    use lunar_scenes::{
+        AnimationClip, BodyType, Prefab, SceneEntity, Shape2D, Shape3D, SpriteMeta,
+    };
     use std::collections::HashMap;
 
     fn meta() -> SpriteMeta {
@@ -528,6 +548,35 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn prefab_template_assets_are_reported_without_an_entity_id() {
+        let mut scene = Scene::new();
+        let mut entity = SceneEntity::new(1);
+        entity.components.push(Component::Image {
+            asset: "falta.png".to_owned(),
+        });
+        scene.prefabs.push(Prefab {
+            name: "enemigo".to_owned(),
+            entities: vec![entity],
+        });
+
+        let issues = validate(
+            &scene,
+            &[],
+            &GuidIndex::default(),
+            &ScriptMap::default(),
+            "",
+            &UiDocument::default(),
+        );
+
+        assert!(issues.iter().any(|issue| {
+            issue.category == IssueCategory::Prefab
+                && issue.entity.is_none()
+                && issue.message.contains("Plantilla «enemigo»")
+                && issue.message.contains("falta.png")
+        }));
     }
 
     #[test]
