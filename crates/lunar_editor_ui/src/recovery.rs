@@ -14,8 +14,12 @@ use lunar_editor::EditorDocument;
 use crate::app::EditorApp;
 use crate::editor_flags;
 
-/// Intervalo entre comprobaciones de autoguardado.
-pub(crate) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+/// Intervalo de autoguardado por defecto, en segundos.
+pub(crate) const AUTOSAVE_DEFAULT_SECONDS: u32 = 30;
+/// Mínimo configurable para no escribir la copia en cada frame.
+pub(crate) const AUTOSAVE_MIN_SECONDS: u32 = 5;
+/// Máximo configurable para que la recuperación siga siendo útil.
+pub(crate) const AUTOSAVE_MAX_SECONDS: u32 = 300;
 const CURRENT_FILE: &str = "current.txt";
 const META_FILE: &str = "meta.txt";
 const SCENE_FILE: &str = "scene.json";
@@ -160,7 +164,7 @@ impl EditorApp {
         if self.recovery_pending.is_some() {
             return;
         }
-        if now.duration_since(self.autosave_at) < AUTOSAVE_INTERVAL {
+        if now.duration_since(self.autosave_at) < self.autosave_interval() {
             return;
         }
         self.autosave_at = now;
@@ -225,6 +229,68 @@ impl EditorApp {
         true
     }
 
+    /// Intervalo efectivo del autoguardado, ya acotado al rango configurable.
+    #[must_use]
+    pub(crate) fn autosave_interval(&self) -> Duration {
+        Duration::from_secs(u64::from(
+            self.autosave_seconds
+                .clamp(AUTOSAVE_MIN_SECONDS, AUTOSAVE_MAX_SECONDS),
+        ))
+    }
+
+    /// Ajusta el intervalo y persiste el cambio sin tocar la copia ni el historial.
+    pub(crate) fn set_autosave_seconds(&mut self, seconds: u32) {
+        let seconds = seconds.clamp(AUTOSAVE_MIN_SECONDS, AUTOSAVE_MAX_SECONDS);
+        if self.autosave_seconds == seconds {
+            return;
+        }
+        self.autosave_seconds = seconds;
+        self.save_settings();
+    }
+
+    /// Escribe una copia de recuperación ahora, sin esperar al reloj.
+    pub(crate) fn autosave_now(&mut self) {
+        self.autosave_now_at(&recovery_dir());
+    }
+
+    /// Variante con raíz explícita para tests y auditoría.
+    pub(crate) fn autosave_now_at(&mut self, root: &Path) {
+        if self.recovery_pending.is_some() {
+            return;
+        }
+        match write_at(self, root) {
+            Ok(()) => {
+                self.autosave_written = true;
+                self.autosaved_revision = self.revision;
+                self.autosaved_flags = self.entity_flags.clone();
+                self.autosave_at = Instant::now();
+                self.set_status("Copia de recuperación escrita");
+            }
+            Err(error) => self.set_status_level(
+                crate::status::Level::Error,
+                format!("No se pudo autoguardar: {error}"),
+            ),
+        }
+    }
+
+    /// Descarta la copia de la sesión actual sin tocar una recuperación pendiente.
+    pub(crate) fn discard_session_autosave(&mut self) {
+        self.discard_session_autosave_at(&recovery_dir());
+    }
+
+    /// Variante con raíz explícita para tests y auditoría.
+    pub(crate) fn discard_session_autosave_at(&mut self, root: &Path) {
+        if self.recovery_pending.is_some() {
+            return;
+        }
+        let _ = clear_at(root);
+        self.autosave_written = false;
+        self.autosaved_revision = self.revision;
+        self.autosaved_flags = self.entity_flags.clone();
+        self.autosave_at = Instant::now();
+        self.set_status("Copia de autoguardado descartada");
+    }
+
     /// Elimina la copia pendiente sin tocar la escena abierta.
     pub(crate) fn discard_pending_recovery(&mut self) {
         let Some(recovery) = self.recovery_pending.take() else {
@@ -266,6 +332,58 @@ impl EditorApp {
             let _ = clear_at(&recovery_dir());
             self.autosave_written = false;
         }
+    }
+}
+
+/// Ventana visible de configuración y gestión de la copia de recuperación.
+pub(crate) fn recovery_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.label("Autoguardar cada");
+        let mut seconds = app.autosave_seconds;
+        if ui
+            .add(
+                egui::DragValue::new(&mut seconds)
+                    .range(AUTOSAVE_MIN_SECONDS..=AUTOSAVE_MAX_SECONDS)
+                    .speed(1.0)
+                    .suffix(" s"),
+            )
+            .changed()
+        {
+            app.set_autosave_seconds(seconds);
+        }
+    });
+    ui.label("La copia se escribe fuera de la escena y no sustituye al guardado manual.");
+    ui.separator();
+    let pending = app.recovery_pending.clone();
+    let can_search = pending.is_none() && !app.autosave_written;
+    if let Some(recovery) = pending {
+        ui.label("Copia pendiente de recuperar:");
+        ui.label(recovery.original.display().to_string());
+        ui.horizontal(|ui| {
+            if ui.button("Recuperar").clicked() {
+                app.recover_pending();
+            }
+            if ui.button("Descartar").clicked() {
+                app.discard_pending_recovery();
+            }
+        });
+    } else {
+        if app.autosave_written {
+            ui.label("Hay una copia de recuperación de esta sesión.");
+            if ui.button("Descartar copia").clicked() {
+                app.discard_session_autosave();
+            }
+        } else {
+            ui.label("No hay ninguna copia de recuperación pendiente.");
+        }
+        if ui.button("Autoguardar ahora").clicked() {
+            app.autosave_now();
+        }
+    }
+    ui.separator();
+    ui.label(format!("Directorio: {}", recovery_dir().display()));
+    if can_search && ui.button("Buscar copia pendiente").clicked() {
+        app.load_pending_recovery();
     }
 }
 
@@ -401,15 +519,57 @@ mod tests {
     fn the_tick_waits_for_the_interval_and_ignores_clean_documents() {
         let root = temp_root("tick");
         let (_ctx, mut app) = app_with_entity(&root);
-        let later = app.autosave_at + AUTOSAVE_INTERVAL + Duration::from_secs(1);
+        let later = app.autosave_at + app.autosave_interval() + Duration::from_secs(1);
 
         app.document = EditorDocument::new();
         app.tick_autosave_at(later, &root);
         assert!(pending_at(&root).is_none());
 
         app.apply(EditorCommand::CreateEntity { id: 3, name: None });
-        app.tick_autosave_at(later + AUTOSAVE_INTERVAL, &root);
+        app.tick_autosave_at(later + app.autosave_interval(), &root);
         assert!(pending_at(&root).is_some());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn configured_interval_drives_the_tick_and_is_clamped() {
+        let root = temp_root("configured");
+        let (_ctx, mut app) = app_with_entity(&root);
+        app.autosave_seconds = 5;
+        assert_eq!(app.autosave_interval(), Duration::from_secs(5));
+
+        app.tick_autosave_at(app.autosave_at + Duration::from_secs(4), &root);
+        assert!(pending_at(&root).is_none());
+        app.tick_autosave_at(app.autosave_at + Duration::from_secs(6), &root);
+        assert!(pending_at(&root).is_some());
+
+        app.autosave_seconds = 0;
+        assert_eq!(
+            app.autosave_interval(),
+            Duration::from_secs(u64::from(AUTOSAVE_MIN_SECONDS))
+        );
+        app.autosave_seconds = 10_000;
+        assert_eq!(
+            app.autosave_interval(),
+            Duration::from_secs(u64::from(AUTOSAVE_MAX_SECONDS))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn manual_autosave_can_be_discarded_for_the_current_session() {
+        let root = temp_root("manual");
+        let (_ctx, mut app) = app_with_entity(&root);
+
+        app.autosave_now_at(&root);
+        assert!(app.autosave_written);
+        assert!(pending_at(&root).is_some());
+        assert!(app.status_text().contains("Copia de recuperación escrita"));
+
+        app.discard_session_autosave_at(&root);
+        assert!(!app.autosave_written);
+        assert!(pending_at(&root).is_none());
+        assert!(app.status_text().contains("descartada"));
         let _ = fs::remove_dir_all(root);
     }
 

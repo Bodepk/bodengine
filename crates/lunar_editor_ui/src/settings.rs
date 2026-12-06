@@ -53,6 +53,10 @@ pub(crate) struct EditorSettings {
     pub(crate) show_environment: bool,
     /// Ventana «Editor de UI» (E56, ADR-064).
     pub(crate) show_ui_editor: bool,
+    /// Ventana «Autoguardado y recuperación» (E111, ADR-125).
+    pub(crate) show_recovery: bool,
+    /// Intervalo de autoguardado en segundos (E111, ADR-125).
+    pub(crate) autosave_seconds: u32,
     /// Última ruta de replay elegida (E67, ADR-077).
     pub(crate) preview_path: String,
     /// Geometría y estado de la ventana principal (E89, ADR-099).
@@ -94,6 +98,8 @@ impl Default for EditorSettings {
             show_timeline: false,
             show_environment: false,
             show_ui_editor: false,
+            show_recovery: false,
+            autosave_seconds: crate::recovery::AUTOSAVE_DEFAULT_SECONDS,
             preview_path: String::new(),
             window_size: layout::WINDOW_SIZE,
             window_position: None,
@@ -165,7 +171,8 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
          show_log={show_log}\nshow_history={show_history}\n\
          show_validation={show_validation}\nshow_timeline={show_timeline}\n\
          show_environment={show_environment}\nshow_ui_editor={show_ui_editor}\n\
-          preview_path={preview_path}\n\
+         show_recovery={show_recovery}\nautosave_seconds={autosave_seconds}\n\
+         preview_path={preview_path}\n\
          window_width={window_width}\nwindow_height={window_height}\n\
          window_maximized={window_maximized}\n{window_position}\
          validation_errors={validation_errors}\nvalidation_warnings={validation_warnings}\n\
@@ -195,6 +202,8 @@ pub(crate) fn encode(settings: &EditorSettings) -> String {
         show_timeline = settings.show_timeline,
         show_environment = settings.show_environment,
         show_ui_editor = settings.show_ui_editor,
+        show_recovery = settings.show_recovery,
+        autosave_seconds = settings.autosave_seconds,
         window_width = settings.window_size[0],
         window_height = settings.window_size[1],
         window_maximized = settings.window_maximized,
@@ -340,6 +349,15 @@ pub(crate) fn decode(contents: &str) -> EditorSettings {
                 settings.show_environment = boolean(value, settings.show_environment)
             }
             "show_ui_editor" => settings.show_ui_editor = boolean(value, settings.show_ui_editor),
+            "show_recovery" => settings.show_recovery = boolean(value, settings.show_recovery),
+            "autosave_seconds" => {
+                if let Ok(seconds) = value.parse::<u32>() {
+                    settings.autosave_seconds = seconds.clamp(
+                        crate::recovery::AUTOSAVE_MIN_SECONDS,
+                        crate::recovery::AUTOSAVE_MAX_SECONDS,
+                    );
+                }
+            }
             "preview_path" if !value.is_empty() => settings.preview_path = value.to_owned(),
             "window_width" => {
                 if let Some(number) = finite(value) {
@@ -469,6 +487,8 @@ pub(crate) fn snapshot(app: &EditorApp) -> EditorSettings {
         show_timeline: app.show_timeline,
         show_environment: app.show_environment,
         show_ui_editor: app.show_ui_editor,
+        show_recovery: app.show_recovery,
+        autosave_seconds: app.autosave_seconds,
         preview_path: app.preview_path_text.clone(),
         window_size: app.window_size,
         window_position: app.window_position,
@@ -630,6 +650,32 @@ mod tests {
             ..EditorSettings::default()
         };
         assert_eq!(decode(&encode(&settings)), settings);
+    }
+
+    #[test]
+    fn autosave_settings_round_trip_and_clamp_tolerantly() {
+        let settings = EditorSettings {
+            show_recovery: true,
+            autosave_seconds: 45,
+            ..EditorSettings::default()
+        };
+        assert_eq!(decode(&encode(&settings)), settings);
+        assert_eq!(
+            decode("autosave_seconds=0").autosave_seconds,
+            crate::recovery::AUTOSAVE_MIN_SECONDS
+        );
+        assert_eq!(
+            decode("autosave_seconds=9999").autosave_seconds,
+            crate::recovery::AUTOSAVE_MAX_SECONDS
+        );
+        assert_eq!(
+            decode("autosave_seconds=no").autosave_seconds,
+            crate::recovery::AUTOSAVE_DEFAULT_SECONDS
+        );
+        assert_eq!(
+            decode("").autosave_seconds,
+            crate::recovery::AUTOSAVE_DEFAULT_SECONDS
+        );
     }
 
     #[test]

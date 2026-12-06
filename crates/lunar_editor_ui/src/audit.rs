@@ -217,7 +217,8 @@ fn all_milestone_windows_open_together_without_panics() {
     app.show_timeline = true;
     app.show_log = true;
     app.show_ui_editor = true;
-    app.persisted_windows = [true; 6];
+    app.show_recovery = true;
+    app.persisted_windows = [true; 7];
     app.create_from_template(EntityTemplate::Cube);
     app.create_from_template(EntityTemplate::Light3D);
 
@@ -234,6 +235,8 @@ fn all_milestone_windows_open_together_without_panics() {
         "Timeline de animación",
         "Editor de UI",
         "Vista previa en el editor",
+        "Autoguardado y recuperación",
+        "Autoguardar cada",
         "Historial de estado",
         "Cubo 1",
         "Luz 3D 2",

@@ -141,6 +141,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [122](ADR-122-reparacion-prefabs.md) | Reparación de dependencias en plantillas de prefab (E108) | Aceptada |
 | [123](ADR-123-seleccion-multiple-ui.md) | Selección múltiple y alineación de widgets de UI (E109) | Aceptada |
 | [124](ADR-124-manipulacion-directa-ui.md) | Manipulación directa de widgets en el lienzo de UI (E110) | Aceptada |
+| [125](ADR-125-autoguardado-configurable.md) | Autoguardado configurable y gestión de recuperación (E111) | Aceptada |
 
 ## Consecuencias
 

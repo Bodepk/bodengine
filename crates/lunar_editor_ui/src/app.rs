@@ -169,6 +169,8 @@ pub(crate) struct EditorApp {
     pub(crate) show_environment: bool,
     /// Ventana del editor de UI; solo se persiste si está abierta (E56).
     pub(crate) show_ui_editor: bool,
+    /// Ventana de autoguardado y recuperación (E111, ADR-125).
+    pub(crate) show_recovery: bool,
     /// Panel central y cámara orbital, restaurados al iniciar (E54, ADR-061).
     pub(crate) view_mode: ViewMode,
     /// Ayuda contextual de la barra del viewport (ADR-063); no se persiste.
@@ -182,7 +184,7 @@ pub(crate) struct EditorApp {
     pub(crate) inspector_width: f32,
     pub(crate) console_height: f32,
     /// Última combinación escrita en `settings.txt` (E54, ADR-061).
-    pub(crate) persisted_windows: [bool; 6],
+    pub(crate) persisted_windows: [bool; 7],
     /// Geometría de la ventana restaurada y persistida (E89, ADR-099).
     pub(crate) window_size: [f32; 2],
     pub(crate) window_position: Option<[f32; 2]>,
@@ -221,6 +223,7 @@ pub(crate) struct EditorApp {
     /// Copia de recuperación detectada al arrancar (E105, ADR-118).
     pub(crate) recovery_pending: Option<crate::recovery::Recovery>,
     pub(crate) autosave_at: Instant,
+    pub(crate) autosave_seconds: u32,
     pub(crate) autosaved_revision: u64,
     pub(crate) autosaved_flags: FlagMap,
     pub(crate) autosave_written: bool,
@@ -349,6 +352,7 @@ impl EditorApp {
             ui_drag: UiDrag::None,
             show_environment: settings.show_environment,
             show_ui_editor: settings.show_ui_editor,
+            show_recovery: settings.show_recovery,
             view_mode: settings.view_mode,
             viewport_hint: crate::viewport_bar::ViewportHint::default(),
             shading_mode: settings.shading_mode,
@@ -364,6 +368,7 @@ impl EditorApp {
                 settings.show_timeline,
                 settings.show_environment,
                 settings.show_ui_editor,
+                settings.show_recovery,
             ],
             window_size: settings.window_size,
             window_position: settings.window_position,
@@ -398,6 +403,7 @@ impl EditorApp {
             recent: recent::load(),
             recovery_pending: None,
             autosave_at: start_time,
+            autosave_seconds: settings.autosave_seconds,
             autosaved_revision: 0,
             autosaved_flags: FlagMap::new(),
             autosave_written: false,
@@ -3288,6 +3294,8 @@ mod tests {
         app.show_timeline = true;
         app.show_environment = false;
         app.show_ui_editor = true;
+        app.show_recovery = true;
+        app.autosave_seconds = 45;
 
         let settings = crate::settings::snapshot(&app);
         assert_eq!(settings.view_mode, ViewMode::TwoD);
@@ -3298,6 +3306,8 @@ mod tests {
         assert_eq!(settings.console_height, 200.0);
         assert!(settings.show_log && settings.show_timeline && settings.show_ui_editor);
         assert!(!settings.show_history && !settings.show_validation);
+        assert!(settings.show_recovery);
+        assert_eq!(settings.autosave_seconds, 45);
         assert_eq!(settings.preview_path, app.preview_path_text);
     }
 
@@ -3411,18 +3421,19 @@ mod tests {
     fn opening_a_window_before_draw_is_persisted() {
         let ctx = Context::default();
         let mut app = EditorApp::new(None, &ctx);
-        app.persisted_windows = [false; 6];
+        app.persisted_windows = [false; 7];
         app.show_log = false;
         app.show_history = false;
         app.show_validation = false;
         app.show_timeline = true;
         app.show_environment = false;
         app.show_ui_editor = false;
+        app.show_recovery = false;
 
         assert!(app.sync_window_flags());
         assert_eq!(
             app.persisted_windows,
-            [false, false, false, true, false, false]
+            [false, false, false, true, false, false, false]
         );
         assert!(crate::settings::snapshot(&app).show_timeline);
         assert!(!app.sync_window_flags());

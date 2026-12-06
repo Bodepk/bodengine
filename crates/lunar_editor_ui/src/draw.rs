@@ -35,6 +35,7 @@ impl EditorApp {
             self.show_timeline,
             self.show_environment,
             self.show_ui_editor,
+            self.show_recovery,
         ];
         let changed = current != self.persisted_windows;
         self.persisted_windows = current;
@@ -96,7 +97,7 @@ impl EditorApp {
         let dt = ctx.input(|input| input.stable_dt);
         let now_ms = (ctx.input(|input| input.time) * 1000.0) as u64;
         self.tick_autosave(std::time::Instant::now());
-        ctx.request_repaint_after(crate::recovery::AUTOSAVE_INTERVAL);
+        ctx.request_repaint_after(self.autosave_interval());
         self.capture_play_input(&ctx);
         self.tick_play(dt);
         self.tick_timeline(dt);
@@ -192,6 +193,13 @@ impl EditorApp {
                 .open(&mut ui_editor_open)
                 .show(&ctx, |ui| crate::ui::ui_editor_ui(self, ui));
             self.show_ui_editor = ui_editor_open;
+        }
+        let mut recovery_open = self.show_recovery;
+        if recovery_open {
+            egui::Window::new("Autoguardado y recuperación")
+                .open(&mut recovery_open)
+                .show(&ctx, |ui| crate::recovery::recovery_ui(self, ui));
+            self.show_recovery = recovery_open;
         }
         let window_changed = crate::settings::sync_window_state(self, &ctx);
         let filters_changed = crate::settings::sync_filter_state(self);
