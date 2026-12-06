@@ -18,6 +18,10 @@ impl eframe::App for EditorApp {
         let ctx = ui.ctx().clone();
         self.draw(ui, &ctx);
     }
+
+    fn on_exit(&mut self) {
+        self.clear_autosave_on_exit();
+    }
 }
 
 impl EditorApp {
@@ -91,6 +95,8 @@ impl EditorApp {
         let ctx = ctx.clone();
         let dt = ctx.input(|input| input.stable_dt);
         let now_ms = (ctx.input(|input| input.time) * 1000.0) as u64;
+        self.tick_autosave(std::time::Instant::now());
+        ctx.request_repaint_after(crate::recovery::AUTOSAVE_INTERVAL);
         self.capture_play_input(&ctx);
         self.tick_play(dt);
         self.tick_timeline(dt);

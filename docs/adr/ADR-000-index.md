@@ -134,6 +134,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [115](ADR-115-fase-12-productividad-editor.md) | Fase 12 del editor: productividad y recuperación | Aceptada |
 | [116](ADR-116-ocultar-bloquear-entidades.md) | Ocultar y bloquear entidades desde la jerarquía (E103) | Aceptada |
 | [117](ADR-117-alinear-distribuir-seleccion.md) | Alinear y distribuir la selección (E104) | Aceptada |
+| [118](ADR-118-autoguardado-recuperacion.md) | Autoguardado y recuperación tras un cierre inesperado (E105) | Aceptada |
 
 ## Consecuencias
 

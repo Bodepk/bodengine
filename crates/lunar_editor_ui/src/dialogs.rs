@@ -11,6 +11,7 @@ use crate::app::EditorApp;
 
 /// Dibuja los diálogos pendientes al final del frame.
 pub(crate) fn show(app: &mut EditorApp, ctx: &Context) {
+    recovery(app, ctx);
     unsaved_changes(app, ctx);
     save_as(app, ctx);
     crate::file_picker::show(app, ctx);
@@ -21,6 +22,40 @@ fn centered(title: &str) -> egui::Window<'_> {
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
+}
+
+fn recovery(app: &mut EditorApp, ctx: &Context) {
+    let Some(recovery) = app.recovery_pending.clone() else {
+        return;
+    };
+
+    enum Choice {
+        Recover,
+        Discard,
+    }
+
+    let mut chosen = None;
+    centered("Recuperar escena").show(ctx, |ui| {
+        ui.label("Se encontró un autoguardado tras un cierre inesperado.");
+        ui.label(format!("Escena: {}", recovery.original.display()));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Recuperar").clicked() {
+                chosen = Some(Choice::Recover);
+            }
+            if ui.button("Descartar").clicked() {
+                chosen = Some(Choice::Discard);
+            }
+        });
+    });
+
+    match chosen {
+        Some(Choice::Recover) => {
+            app.recover_pending();
+        }
+        Some(Choice::Discard) => app.discard_pending_recovery(),
+        None => {}
+    }
 }
 
 fn unsaved_changes(app: &mut EditorApp, ctx: &Context) {
@@ -137,6 +172,24 @@ mod tests {
             "el diálogo debe dibujar su título"
         );
         assert_eq!(app.pending_action, Some(PendingAction::New));
+    }
+
+    #[test]
+    fn recovery_dialog_draws_the_original_path() {
+        let ctx = Context::default();
+        let mut app = EditorApp::new(None, &ctx);
+        app.recovery_pending = Some(crate::recovery::Recovery {
+            root: std::env::temp_dir().join("lunar_dialog_recovery"),
+            scene: std::env::temp_dir().join("lunar_dialog_recovery/scene.json"),
+            original: std::path::PathBuf::from("escenas/nivel.json"),
+        });
+
+        let _ = frame(&ctx, &mut app, input());
+        let texts = frame(&ctx, &mut app, input());
+
+        assert!(texts.iter().any(|text| text.contains("Recuperar escena")));
+        assert!(texts.iter().any(|text| text.contains("escenas/nivel.json")));
+        assert!(app.recovery_pending.is_some());
     }
 
     #[test]

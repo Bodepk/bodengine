@@ -35,6 +35,7 @@ mod play;
 mod prefabs;
 mod preview_io;
 mod recent;
+mod recovery;
 mod scene_io;
 mod scripts;
 mod settings;
@@ -78,10 +79,9 @@ pub fn run() -> eframe::Result<()> {
         "lunar_editor_ui",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(app::EditorApp::new(
-                scene_path.clone(),
-                &cc.egui_ctx,
-            )))
+            let mut app = app::EditorApp::new(scene_path.clone(), &cc.egui_ctx);
+            app.load_pending_recovery();
+            Ok(Box::new(app))
         }),
     )
 }

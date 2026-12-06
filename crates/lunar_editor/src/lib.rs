@@ -331,6 +331,14 @@ impl EditorDocument {
         self.dirty
     }
 
+    /// Marca el documento como modificado sin tocar la escena ni el historial.
+    ///
+    /// Lo usa la recuperación de autoguardado (ADR-118) para señalar que el
+    /// contenido cargado desde la copia todavía no está en la ruta original.
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
     /// Indica si hay una operación pendiente de deshacer.
     #[must_use]
     pub fn can_undo(&self) -> bool {

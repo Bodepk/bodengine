@@ -117,6 +117,7 @@ impl EditorApp {
                 {
                     Ok(()) => {
                         self.scene_stamp = Some(crate::import_options::stamp(&path));
+                        self.autosave_after_save();
                         self.set_status(format!("Guardada {path:?}{suffix}"));
                         self.remember(path);
                         true
@@ -156,6 +157,7 @@ impl EditorApp {
                 self.write_environment_for(&target)?;
                 self.write_editor_flags_for(&target)?;
                 self.scene_stamp = Some(crate::import_options::stamp(&target));
+                self.autosave_after_save();
                 self.remember(target.clone());
                 Ok(format!("Guardada {target:?}{suffix}"))
             }
@@ -228,7 +230,7 @@ impl EditorApp {
     /// Instala un documento leído del disco: ruta, selección, revisión,
     /// sidecars, GUIDs y rutas de assets. El llamador decide recientes y
     /// ruta de replay (E96, ADR-107).
-    fn install_document(&mut self, document: EditorDocument, path: &Path) -> String {
+    pub(crate) fn install_document(&mut self, document: EditorDocument, path: &Path) -> String {
         self.document = document;
         self.document.select(&[]);
         self.selection_anchor = None;

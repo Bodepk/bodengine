@@ -216,6 +216,12 @@ pub(crate) struct EditorApp {
     pub(crate) save_as_buffer: String,
     pub(crate) picker: Option<FilePicker>,
     pub(crate) recent: Vec<String>,
+    /// Copia de recuperación detectada al arrancar (E105, ADR-118).
+    pub(crate) recovery_pending: Option<crate::recovery::Recovery>,
+    pub(crate) autosave_at: Instant,
+    pub(crate) autosaved_revision: u64,
+    pub(crate) autosaved_flags: FlagMap,
+    pub(crate) autosave_written: bool,
 }
 
 impl EditorApp {
@@ -385,6 +391,11 @@ impl EditorApp {
             save_as_buffer: path_text.clone(),
             picker: None,
             recent: recent::load(),
+            recovery_pending: None,
+            autosave_at: start_time,
+            autosaved_revision: 0,
+            autosaved_flags: FlagMap::new(),
+            autosave_written: false,
         };
         app.load_scripts();
         app.load_materials();
@@ -392,6 +403,8 @@ impl EditorApp {
         app.load_editor_flags();
         app.load_environment();
         app.load_ui();
+        app.autosaved_revision = app.revision;
+        app.autosaved_flags = app.entity_flags.clone();
         app
     }
 
