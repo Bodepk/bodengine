@@ -25,7 +25,7 @@ use crate::play::{PlayState, PreviewVerification};
 use crate::recent;
 use crate::status::{ConsoleFilter, LogEntry};
 use crate::tools::{EntityTemplate, TransformMode, TransformSpace};
-use crate::ui::UiDocument;
+use crate::ui::{UiDocument, UiDrag};
 use crate::view3d::{Camera3D, Drag3D, ViewMode};
 
 /// Acción que espera a resolver el aviso de cambios sin guardar.
@@ -163,6 +163,8 @@ pub(crate) struct EditorApp {
     pub(crate) ui_map_stamp: u64,
     /// Widgets seleccionados en la ventana de UI; no se persiste.
     pub(crate) ui_selection: Vec<String>,
+    /// Gesto activo en la vista previa de UI; no se persiste.
+    pub(crate) ui_drag: UiDrag,
     /// Ventana de entorno; solo se persiste si está abierta (E54).
     pub(crate) show_environment: bool,
     /// Ventana del editor de UI; solo se persiste si está abierta (E56).
@@ -344,6 +346,7 @@ impl EditorApp {
             ui_redo: Vec::new(),
             ui_map_stamp: 0,
             ui_selection: Vec::new(),
+            ui_drag: UiDrag::None,
             show_environment: settings.show_environment,
             show_ui_editor: settings.show_ui_editor,
             view_mode: settings.view_mode,
@@ -812,6 +815,7 @@ impl EditorApp {
         }
         self.ui_document = document;
         self.ui_selection.clear();
+        self.ui_drag = UiDrag::None;
         self.ui_map_stamp = stamp;
         self.ui_undo.clear();
         self.ui_redo.clear();
@@ -1141,6 +1145,7 @@ impl EditorApp {
                 self.ui_redo.push(current);
                 self.restore_ui(previous);
                 self.ui_selection.clear();
+                self.ui_drag = UiDrag::None;
             }
             self.revision += 1;
             self.set_status("");
@@ -1178,6 +1183,7 @@ impl EditorApp {
                 self.ui_undo.push(current);
                 self.restore_ui(next);
                 self.ui_selection.clear();
+                self.ui_drag = UiDrag::None;
             }
             self.revision += 1;
             self.set_status("");

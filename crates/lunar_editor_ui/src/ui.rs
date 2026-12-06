@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::path::Path;
 
-use egui::{Align2, Color32, ComboBox, FontId, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{
+    Align2, Color32, ComboBox, FontId, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke,
+    TextEdit, Ui, Vec2,
+};
 
 use crate::align::AlignMode;
 use crate::app::EditorApp;
@@ -92,6 +95,37 @@ impl UiAxis {
             Self::Y => widget.y = value,
         }
     }
+}
+
+/// Esquina que se arrastra para redimensionar un widget en el lienzo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UiHandle {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// Gesto activo sobre la vista previa del editor de UI. No se persiste.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum UiDrag {
+    #[default]
+    None,
+    Move {
+        start: Pos2,
+        originals: Vec<(String, UiWidget)>,
+    },
+    Resize {
+        guid: String,
+        handle: UiHandle,
+        original: UiWidget,
+    },
+    Select {
+        start: Pos2,
+        current: Pos2,
+        additive: bool,
+        base: Vec<String>,
+    },
 }
 
 /// Punto de referencia para `x` e `y` dentro del lienzo lógico.
@@ -741,17 +775,181 @@ fn top_left(widget: &UiWidget, canvas: [f32; 2]) -> Pos2 {
     Pos2::new(x, y)
 }
 
-/// Vista previa 2D: solo edición, sin runtime ni render del motor.
-fn preview(ui: &mut Ui, document: &UiDocument, selection: &[String]) {
+const MIN_WIDGET_SIZE: f32 = 8.0;
+const HANDLE_RADIUS: f32 = 4.0;
+const HANDLE_HIT_RADIUS: f32 = 7.0;
+
+#[derive(Clone, Copy)]
+struct CanvasView {
+    origin: Pos2,
+    scale: f32,
+    canvas: [f32; 2],
+}
+
+impl CanvasView {
+    fn to_screen(self, point: Pos2) -> Pos2 {
+        self.origin + Vec2::new(point.x * self.scale, point.y * self.scale)
+    }
+
+    fn to_logical(self, point: Pos2) -> Pos2 {
+        Pos2::new(
+            (point.x - self.origin.x) / self.scale,
+            (point.y - self.origin.y) / self.scale,
+        )
+    }
+
+    fn widget_rect(self, widget: &UiWidget) -> Rect {
+        let top_left = top_left(widget, self.canvas);
+        Rect::from_min_size(
+            self.to_screen(top_left),
+            Vec2::new(widget.w * self.scale, widget.h * self.scale),
+        )
+    }
+}
+
+fn handle_points(rect: Rect) -> [(UiHandle, Pos2); 4] {
+    [
+        (UiHandle::TopLeft, rect.left_top()),
+        (UiHandle::TopRight, rect.right_top()),
+        (UiHandle::BottomLeft, rect.left_bottom()),
+        (UiHandle::BottomRight, rect.right_bottom()),
+    ]
+}
+
+fn widget_at(document: &UiDocument, point: Pos2, view: CanvasView) -> Option<usize> {
+    document
+        .widgets
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, widget)| view.widget_rect(widget).contains(point))
+        .map(|(index, _)| index)
+}
+
+fn handle_at(
+    app: &EditorApp,
+    document: &UiDocument,
+    point: Pos2,
+    view: CanvasView,
+) -> Option<(String, UiHandle, UiWidget)> {
+    if app.ui_selection.len() != 1 {
+        return None;
+    }
+    let guid = app.ui_selection.last()?;
+    let index = document.position(guid)?;
+    let original = document.widgets[index].clone();
+    let rect = view.widget_rect(&original);
+    handle_points(rect)
+        .into_iter()
+        .find(|(_, handle)| handle.distance(point) <= HANDLE_HIT_RADIUS)
+        .map(|(handle, _)| (guid.clone(), handle, original))
+}
+
+fn select_on_canvas(app: &mut EditorApp, document: &UiDocument, guid: &str, modifiers: Modifiers) {
+    if modifiers.shift {
+        app.ui_selection = select_range(document, &app.ui_selection, guid);
+    } else if modifiers.command {
+        if app.ui_selection.iter().any(|selected| selected == guid) {
+            app.ui_selection.retain(|selected| selected != guid);
+        } else {
+            app.ui_selection.push(guid.to_owned());
+        }
+    } else {
+        app.ui_selection = vec![guid.to_owned()];
+    }
+}
+
+fn stored_from_top_left(
+    widget: &UiWidget,
+    canvas: [f32; 2],
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+) -> (f32, f32) {
+    let x = match widget.anchor {
+        UiAnchor::TopLeft | UiAnchor::BottomLeft => left,
+        UiAnchor::TopRight | UiAnchor::BottomRight => canvas[0] - width - left,
+        UiAnchor::Center => left - canvas[0] * 0.5 + width * 0.5,
+    };
+    let y = match widget.anchor {
+        UiAnchor::TopLeft | UiAnchor::TopRight => top,
+        UiAnchor::BottomLeft | UiAnchor::BottomRight => canvas[1] - height - top,
+        UiAnchor::Center => top - canvas[1] * 0.5 + height * 0.5,
+    };
+    (x, y)
+}
+
+fn moved_widget(original: &UiWidget, dx: f32, dy: f32, canvas: [f32; 2], snap: bool) -> UiWidget {
+    let top_left = top_left(original, canvas);
+    let mut left = top_left.x + dx;
+    let mut top = top_left.y + dy;
+    if snap {
+        left = snap_to_grid(left);
+        top = snap_to_grid(top);
+    }
+    let (x, y) = stored_from_top_left(original, canvas, left, top, original.w, original.h);
+    let mut widget = original.clone();
+    widget.x = x;
+    widget.y = y;
+    widget
+}
+
+fn resized_widget(
+    original: &UiWidget,
+    handle: UiHandle,
+    pointer: Pos2,
+    canvas: [f32; 2],
+    snap: bool,
+) -> UiWidget {
+    let top_left = top_left(original, canvas);
+    let mut left = top_left.x;
+    let mut top = top_left.y;
+    let mut right = left + original.w;
+    let mut bottom = top + original.h;
+    let snapped = |value: f32| {
+        if snap { snap_to_grid(value) } else { value }
+    };
+    match handle {
+        UiHandle::TopLeft => {
+            left = snapped(pointer.x).min(right - MIN_WIDGET_SIZE);
+            top = snapped(pointer.y).min(bottom - MIN_WIDGET_SIZE);
+        }
+        UiHandle::TopRight => {
+            right = snapped(pointer.x).max(left + MIN_WIDGET_SIZE);
+            top = snapped(pointer.y).min(bottom - MIN_WIDGET_SIZE);
+        }
+        UiHandle::BottomLeft => {
+            left = snapped(pointer.x).min(right - MIN_WIDGET_SIZE);
+            bottom = snapped(pointer.y).max(top + MIN_WIDGET_SIZE);
+        }
+        UiHandle::BottomRight => {
+            right = snapped(pointer.x).max(left + MIN_WIDGET_SIZE);
+            bottom = snapped(pointer.y).max(top + MIN_WIDGET_SIZE);
+        }
+    }
+    let width = right - left;
+    let height = bottom - top;
+    let (x, y) = stored_from_top_left(original, canvas, left, top, width, height);
+    let mut widget = original.clone();
+    widget.x = x;
+    widget.y = y;
+    widget.w = width;
+    widget.h = height;
+    widget
+}
+
+/// Vista previa 2D: solo edición, sin runtime ni render del motor. Devuelve
+/// `true` mientras un gesto de arrastre sigue activo y no debe confirmarse.
+fn preview(ui: &mut Ui, app: &mut EditorApp, document: &mut UiDocument) -> bool {
     let height = 220.0;
-    let (rect, _) = ui.allocate_exact_size(
+    let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width().min(420.0), height),
-        Sense::hover(),
+        Sense::click_and_drag(),
     );
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(18, 22, 30));
     if document.canvas[0] <= 0.0 || document.canvas[1] <= 0.0 {
-        return;
+        app.ui_drag = UiDrag::None;
+        return false;
     }
     let scale = (rect.width() / document.canvas[0])
         .min(rect.height() / document.canvas[1])
@@ -761,11 +959,144 @@ fn preview(ui: &mut Ui, document: &UiDocument, selection: &[String]) {
             document.canvas[0] * scale * 0.5,
             document.canvas[1] * scale * 0.5,
         );
+    let view = CanvasView {
+        origin,
+        scale,
+        canvas: document.canvas,
+    };
+    let pointer = ui.input(|input| input.pointer.interact_pos());
+    let primary_down = ui.input(|input| input.pointer.button_down(PointerButton::Primary));
+
+    if response.drag_started()
+        && primary_down
+        && let Some(pointer) = pointer
+    {
+        if let Some((guid, handle, original)) = handle_at(app, document, pointer, view) {
+            app.ui_drag = UiDrag::Resize {
+                guid,
+                handle,
+                original,
+            };
+        } else if let Some(index) = widget_at(document, pointer, view) {
+            let guid = document.widgets[index].guid.clone();
+            if !app.ui_selection.iter().any(|selected| selected == &guid) {
+                let modifiers = ui.input(|input| input.modifiers);
+                select_on_canvas(app, document, &guid, modifiers);
+            }
+            let originals: Vec<(String, UiWidget)> = app
+                .ui_selection
+                .iter()
+                .filter_map(|guid| {
+                    document
+                        .position(guid)
+                        .map(|index| (guid.clone(), document.widgets[index].clone()))
+                })
+                .collect();
+            if !originals.is_empty() {
+                app.ui_drag = UiDrag::Move {
+                    start: pointer,
+                    originals,
+                };
+            }
+        } else {
+            let modifiers = ui.input(|input| input.modifiers);
+            let additive = modifiers.shift || modifiers.command;
+            app.ui_drag = UiDrag::Select {
+                start: pointer,
+                current: pointer,
+                additive,
+                base: if additive {
+                    app.ui_selection.clone()
+                } else {
+                    Vec::new()
+                },
+            };
+        }
+    }
+
+    match app.ui_drag.clone() {
+        UiDrag::None => {}
+        UiDrag::Move { start, originals } => {
+            if let Some(pointer) = pointer {
+                let dx = (pointer.x - start.x) / view.scale;
+                let dy = (pointer.y - start.y) / view.scale;
+                let canvas = document.canvas;
+                for (guid, original) in &originals {
+                    if let Some(index) = document.position(guid) {
+                        document.widgets[index] = moved_widget(original, dx, dy, canvas, app.snap);
+                    }
+                }
+            }
+        }
+        UiDrag::Resize {
+            guid,
+            handle,
+            original,
+        } => {
+            if let Some(pointer) = pointer {
+                let logical = view.to_logical(pointer);
+                if let Some(index) = document.position(&guid) {
+                    document.widgets[index] =
+                        resized_widget(&original, handle, logical, document.canvas, app.snap);
+                }
+            }
+        }
+        UiDrag::Select {
+            start,
+            additive,
+            base,
+            ..
+        } => {
+            if let Some(pointer) = pointer {
+                app.ui_drag = UiDrag::Select {
+                    start,
+                    current: pointer,
+                    additive,
+                    base,
+                };
+            }
+        }
+    }
+
+    if ui.input(|input| input.pointer.any_released()) {
+        if let UiDrag::Select {
+            start,
+            current,
+            base,
+            ..
+        } = app.ui_drag.clone()
+        {
+            let area = Rect::from_two_pos(start, current);
+            let mut selection = base;
+            for widget in &document.widgets {
+                if view.widget_rect(widget).intersects(area) && !selection.contains(&widget.guid) {
+                    selection.push(widget.guid.clone());
+                }
+            }
+            app.ui_selection = selection;
+        }
+        app.ui_drag = UiDrag::None;
+    }
+
+    if response.clicked()
+        && let Some(pointer) = pointer
+    {
+        if let Some(index) = widget_at(document, pointer, view) {
+            let guid = document.widgets[index].guid.clone();
+            let modifiers = ui.input(|input| input.modifiers);
+            select_on_canvas(app, document, &guid, modifiers);
+        } else {
+            let modifiers = ui.input(|input| input.modifiers);
+            if !modifiers.shift && !modifiers.command {
+                app.ui_selection.clear();
+            }
+        }
+    }
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, Color32::from_rgb(18, 22, 30));
     for widget in &document.widgets {
-        let top_left = top_left(widget, document.canvas);
-        let min = origin + Vec2::new(top_left.x * scale, top_left.y * scale);
-        let max = min + Vec2::new(widget.w * scale, widget.h * scale);
-        let bounds = Rect::from_min_max(min, max);
+        let bounds = view.widget_rect(widget);
         let fill = Color32::from_rgba_unmultiplied(
             channel(widget.color[0]),
             channel(widget.color[1]),
@@ -773,7 +1104,7 @@ fn preview(ui: &mut Ui, document: &UiDocument, selection: &[String]) {
             90,
         );
         painter.rect_filled(bounds, 2.0, fill);
-        let selected = selection.iter().any(|guid| guid == &widget.guid);
+        let selected = app.ui_selection.iter().any(|guid| guid == &widget.guid);
         let (width, stroke_color) = if selected {
             (2.0, Color32::from_rgb(255, 214, 90))
         } else {
@@ -797,6 +1128,28 @@ fn preview(ui: &mut Ui, document: &UiDocument, selection: &[String]) {
             Color32::from_rgb(245, 247, 250),
         );
     }
+    if app.ui_selection.len() == 1
+        && let Some(index) = selected_widget(document, app.ui_selection.last().map(String::as_str))
+    {
+        for (_, corner) in handle_points(view.widget_rect(&document.widgets[index])) {
+            painter.rect_filled(
+                Rect::from_center_size(corner, Vec2::splat(HANDLE_RADIUS * 2.0)),
+                1.0,
+                Color32::from_rgb(255, 214, 90),
+            );
+        }
+    }
+    if let UiDrag::Select { start, current, .. } = app.ui_drag {
+        let area = Rect::from_two_pos(start, current);
+        painter.rect_filled(area, 0.0, Color32::from_rgba_unmultiplied(90, 150, 255, 30));
+        painter.rect_stroke(
+            area,
+            0.0,
+            Stroke::new(1.0, Color32::from_rgb(90, 150, 255)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    !matches!(app.ui_drag, UiDrag::None)
 }
 
 /// Ventana del editor de UI. Cada frame compara el documento y hace un único
@@ -917,10 +1270,10 @@ pub(crate) fn ui_editor_ui(app: &mut EditorApp, ui: &mut Ui) {
     ui.separator();
     ui.colored_label(
         Color32::from_gray(150),
-        "Vista previa en el editor; no se compila ni se envía al juego",
+        "Vista previa en el editor; arrastra para mover y usa las esquinas para redimensionar sin enviarla al juego",
     );
-    preview(ui, &next, &app.ui_selection);
-    if next != app.ui_document {
+    let gesture_active = preview(ui, app, &mut next);
+    if next != app.ui_document && !gesture_active {
         app.commit_ui(next);
     }
 }
@@ -1169,6 +1522,129 @@ mod tests {
         widget.x = x;
         widget.y = y;
         widget
+    }
+
+    #[test]
+    fn stored_top_left_round_trips_for_every_anchor() {
+        for anchor in UiAnchor::ALL {
+            let mut widget = widget(30, 0.0, 0.0);
+            widget.w = 100.0;
+            widget.h = 50.0;
+            widget.anchor = anchor;
+            let (x, y) = stored_from_top_left(&widget, DEFAULT_CANVAS, 200.0, 300.0, 100.0, 50.0);
+            widget.x = x;
+            widget.y = y;
+            let top_left = top_left(&widget, DEFAULT_CANVAS);
+            assert!((top_left.x - 200.0).abs() < 1e-4, "{anchor:?}");
+            assert!((top_left.y - 300.0).abs() < 1e-4, "{anchor:?}");
+        }
+    }
+
+    #[test]
+    fn dragging_moves_the_visual_corner_for_every_anchor_and_snaps() {
+        for anchor in UiAnchor::ALL {
+            let mut widget = widget(31, 64.0, 64.0);
+            widget.w = 100.0;
+            widget.h = 50.0;
+            widget.anchor = anchor;
+            let before = top_left(&widget, DEFAULT_CANVAS);
+            let moved = moved_widget(&widget, 30.0, -20.0, DEFAULT_CANVAS, false);
+            let after = top_left(&moved, DEFAULT_CANVAS);
+            assert!((after.x - (before.x + 30.0)).abs() < 1e-4, "{anchor:?}");
+            assert!((after.y - (before.y - 20.0)).abs() < 1e-4, "{anchor:?}");
+            assert_eq!(moved.w, widget.w);
+            assert_eq!(moved.h, widget.h);
+            assert_eq!(moved.anchor, widget.anchor);
+        }
+
+        let widget = widget(32, 10.1, 20.1);
+        let moved = moved_widget(&widget, 0.0, 0.0, DEFAULT_CANVAS, true);
+        let top_left = top_left(&moved, DEFAULT_CANVAS);
+        assert_eq!(top_left.x, 10.0);
+        assert_eq!(top_left.y, 20.0);
+    }
+
+    #[test]
+    fn resizing_each_corner_updates_size_and_keeps_the_opposite_edge() {
+        let original = {
+            let mut widget = widget(33, 100.0, 100.0);
+            widget.w = 100.0;
+            widget.h = 50.0;
+            widget.text = "Botón".to_owned();
+            widget.z = 4;
+            widget
+        };
+        let cases = [
+            (
+                UiHandle::TopLeft,
+                Pos2::new(120.0, 120.0),
+                (120.0, 120.0, 80.0, 30.0),
+            ),
+            (
+                UiHandle::TopRight,
+                Pos2::new(250.0, 120.0),
+                (100.0, 120.0, 150.0, 30.0),
+            ),
+            (
+                UiHandle::BottomLeft,
+                Pos2::new(120.0, 200.0),
+                (120.0, 100.0, 80.0, 100.0),
+            ),
+            (
+                UiHandle::BottomRight,
+                Pos2::new(250.0, 200.0),
+                (100.0, 100.0, 150.0, 100.0),
+            ),
+        ];
+        for (handle, pointer, expected) in cases {
+            let resized = resized_widget(&original, handle, pointer, DEFAULT_CANVAS, false);
+            assert_eq!((resized.x, resized.y, resized.w, resized.h), expected);
+            assert_eq!(resized.text, "Botón");
+            assert_eq!(resized.z, 4);
+        }
+    }
+
+    #[test]
+    fn resizing_clamps_to_the_minimum_and_snaps_the_moved_edge() {
+        let original = {
+            let mut widget = widget(34, 100.0, 100.0);
+            widget.w = 100.0;
+            widget.h = 50.0;
+            widget
+        };
+        let resized = resized_widget(
+            &original,
+            UiHandle::BottomRight,
+            Pos2::new(0.0, 0.0),
+            DEFAULT_CANVAS,
+            false,
+        );
+        assert_eq!(
+            (resized.x, resized.y, resized.w, resized.h),
+            (100.0, 100.0, 8.0, 8.0)
+        );
+        let resized = resized_widget(
+            &original,
+            UiHandle::TopLeft,
+            Pos2::new(250.0, 250.0),
+            DEFAULT_CANVAS,
+            false,
+        );
+        assert_eq!(
+            (resized.x, resized.y, resized.w, resized.h),
+            (192.0, 142.0, 8.0, 8.0)
+        );
+        let resized = resized_widget(
+            &original,
+            UiHandle::BottomRight,
+            Pos2::new(250.1, 200.1),
+            DEFAULT_CANVAS,
+            true,
+        );
+        assert_eq!(
+            (resized.x, resized.y, resized.w, resized.h),
+            (100.0, 100.0, 150.0, 100.0)
+        );
     }
 
     #[test]

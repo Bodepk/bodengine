@@ -318,6 +318,7 @@ impl EditorApp {
         self.ui_redo.clear();
         self.ui_map_stamp = 0;
         self.ui_selection.clear();
+        self.ui_drag = crate::ui::UiDrag::None;
         self.selection_anchor = None;
         self.preview.clear();
         self.drag = CanvasDrag::None;
