@@ -36,6 +36,7 @@ mod prefabs;
 mod preview_io;
 mod recent;
 mod recovery;
+mod repair;
 mod scene_io;
 mod scripts;
 mod settings;

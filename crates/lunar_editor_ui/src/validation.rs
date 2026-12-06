@@ -460,6 +460,9 @@ pub(crate) fn validation_ui(app: &mut EditorApp, ui: &mut Ui) {
         ui.label(format!("Categorías: {}", counted.join(" · ")));
     }
     ui.separator();
+    crate::repair::dependencies_ui(app, ui);
+    ui.separator();
+    let visible = filter_issues(&app.validation_issues, &app.validation_filter);
     egui::ScrollArea::vertical().show(ui, |ui| {
         if app.validation_issues.is_empty() {
             ui.label("Sin problemas. Pulsa «Comprobar» para analizar la escena.");
@@ -811,6 +814,10 @@ mod tests {
         );
         assert!(
             texts.iter().any(|text| text.contains("Preview 1")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Dependencias rotas")),
             "{texts:?}"
         );
     }

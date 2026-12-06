@@ -222,6 +222,8 @@ pub(crate) struct EditorApp {
     pub(crate) autosaved_revision: u64,
     pub(crate) autosaved_flags: FlagMap,
     pub(crate) autosave_written: bool,
+    /// Reemplazos elegidos para dependencias rotas (E106, ADR-119).
+    pub(crate) repair_choices: HashMap<String, String>,
 }
 
 impl EditorApp {
@@ -396,6 +398,7 @@ impl EditorApp {
             autosaved_revision: 0,
             autosaved_flags: FlagMap::new(),
             autosave_written: false,
+            repair_choices: HashMap::new(),
         };
         app.load_scripts();
         app.load_materials();

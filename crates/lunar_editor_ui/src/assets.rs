@@ -424,6 +424,13 @@ pub(crate) fn assets_ui(app: &mut EditorApp, ui: &mut Ui) {
                 let ctx = ui.ctx().clone();
                 app.reload_assets(&ctx);
             }
+            if ui
+                .small_button("GUIDs")
+                .on_hover_text("Crear .meta ausentes y actualizar rutas por GUID")
+                .clicked()
+            {
+                crate::repair::reindex_guids(app);
+            }
         });
     });
     egui::CollapsingHeader::new("Ruta y materiales")
