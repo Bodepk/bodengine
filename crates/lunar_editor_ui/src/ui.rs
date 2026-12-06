@@ -10,8 +10,10 @@ use std::path::Path;
 
 use egui::{Align2, Color32, ComboBox, FontId, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
 
+use crate::align::AlignMode;
 use crate::app::EditorApp;
 use crate::guids::GuidIndex;
+use crate::helpers::snap_to_grid;
 use crate::validation::{Issue, IssueCategory};
 
 /// Nombre del fichero lateral de la UI del juego.
@@ -56,6 +58,38 @@ impl UiKind {
             "button" => Some(Self::Button),
             "image" => Some(Self::Image),
             _ => None,
+        }
+    }
+}
+
+/// Coordenada de UI sobre la que se alinea o distribuye la selección.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UiAxis {
+    X,
+    Y,
+}
+
+impl UiAxis {
+    pub(crate) const ALL: [Self; 2] = [Self::X, Self::Y];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::X => "X",
+            Self::Y => "Y",
+        }
+    }
+
+    fn value(self, widget: &UiWidget) -> f32 {
+        match self {
+            Self::X => widget.x,
+            Self::Y => widget.y,
+        }
+    }
+
+    fn set(self, widget: &mut UiWidget, value: f32) {
+        match self {
+            Self::X => widget.x = value,
+            Self::Y => widget.y = value,
         }
     }
 }
@@ -400,6 +434,133 @@ impl UiDocument {
         self.widgets.iter().position(|widget| widget.guid == guid)
     }
 
+    /// Duplica todos los widgets seleccionados y devuelve los GUID nuevos.
+    pub(crate) fn duplicate_selected(&mut self, selection: &[String]) -> Vec<String> {
+        let mut copies = Vec::new();
+        for guid in selection {
+            if let Some(index) = self.position(guid)
+                && let Some(index) = self.duplicate(index)
+            {
+                copies.push(self.widgets[index].guid.clone());
+            }
+        }
+        copies
+    }
+
+    /// Borra los widgets seleccionados y renumera `z`. Devuelve cuántos quitó.
+    pub(crate) fn delete_selected(&mut self, selection: &[String]) -> usize {
+        let selected: HashSet<&str> = selection.iter().map(String::as_str).collect();
+        let before = self.widgets.len();
+        self.widgets
+            .retain(|widget| !selected.contains(widget.guid.as_str()));
+        for (position, widget) in self.widgets.iter_mut().enumerate() {
+            widget.z = position as i32;
+        }
+        before - self.widgets.len()
+    }
+
+    /// Alinea las coordenadas `x` o `y` de los widgets seleccionados. Devuelve
+    /// `false` si hay menos de dos, si el destino no es finito o si no cambió
+    /// nada.
+    pub(crate) fn align_selection(
+        &mut self,
+        selection: &[String],
+        axis: UiAxis,
+        mode: AlignMode,
+        snap: bool,
+    ) -> bool {
+        let selected: HashSet<&str> = selection.iter().map(String::as_str).collect();
+        let positions: Vec<(usize, f32)> = self
+            .widgets
+            .iter()
+            .enumerate()
+            .filter(|(_, widget)| selected.contains(widget.guid.as_str()))
+            .map(|(index, widget)| (index, axis.value(widget)))
+            .collect();
+        if positions.len() < 2 {
+            return false;
+        }
+        let mut min = positions[0].1;
+        let mut max = min;
+        for (_, value) in positions.iter().skip(1) {
+            min = min.min(*value);
+            max = max.max(*value);
+        }
+        if !min.is_finite() || !max.is_finite() {
+            return false;
+        }
+        let mut target = match mode {
+            AlignMode::Min => min,
+            AlignMode::Center => (min + max) * 0.5,
+            AlignMode::Max => max,
+        };
+        if !target.is_finite() {
+            return false;
+        }
+        if snap {
+            target = snap_to_grid(target);
+        }
+        let mut changed = false;
+        for (index, value) in positions {
+            if value != target {
+                axis.set(&mut self.widgets[index], target);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Reparte linealmente las coordenadas de los widgets seleccionados,
+    /// conservando los extremos. Devuelve `false` si hay menos de tres, si el
+    /// intervalo no es finito o si no cambió nada.
+    pub(crate) fn distribute_selection(
+        &mut self,
+        selection: &[String],
+        axis: UiAxis,
+        snap: bool,
+    ) -> bool {
+        let selected: HashSet<&str> = selection.iter().map(String::as_str).collect();
+        let mut positions: Vec<(usize, f32)> = self
+            .widgets
+            .iter()
+            .enumerate()
+            .filter(|(_, widget)| selected.contains(widget.guid.as_str()))
+            .map(|(index, widget)| (index, axis.value(widget)))
+            .collect();
+        if positions.len() < 3 {
+            return false;
+        }
+        positions.sort_by(|left, right| {
+            left.1
+                .total_cmp(&right.1)
+                .then_with(|| self.widgets[left.0].guid.cmp(&self.widgets[right.0].guid))
+        });
+        let min = positions[0].1;
+        let max = positions[positions.len() - 1].1;
+        let span = max - min;
+        if !span.is_finite() || span <= f32::EPSILON {
+            return false;
+        }
+        let step = span / (positions.len() - 1) as f32;
+        let mut changed = false;
+        for (rank, &(index, value)) in positions
+            .iter()
+            .enumerate()
+            .take(positions.len() - 1)
+            .skip(1)
+        {
+            let mut target = min + step * rank as f32;
+            if snap {
+                target = snap_to_grid(target);
+            }
+            if value != target {
+                axis.set(&mut self.widgets[index], target);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Problemas estructurales que alimentan la validación de ADR-062.
     #[must_use]
     pub(crate) fn issues(&self, guids: &GuidIndex) -> Vec<Issue> {
@@ -581,7 +742,7 @@ fn top_left(widget: &UiWidget, canvas: [f32; 2]) -> Pos2 {
 }
 
 /// Vista previa 2D: solo edición, sin runtime ni render del motor.
-fn preview(ui: &mut Ui, document: &UiDocument) {
+fn preview(ui: &mut Ui, document: &UiDocument, selection: &[String]) {
     let height = 220.0;
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width().min(420.0), height),
@@ -612,10 +773,16 @@ fn preview(ui: &mut Ui, document: &UiDocument) {
             90,
         );
         painter.rect_filled(bounds, 2.0, fill);
+        let selected = selection.iter().any(|guid| guid == &widget.guid);
+        let (width, stroke_color) = if selected {
+            (2.0, Color32::from_rgb(255, 214, 90))
+        } else {
+            (1.0, color32(widget.color))
+        };
         painter.rect_stroke(
             bounds,
             2.0,
-            Stroke::new(1.0, color32(widget.color)),
+            Stroke::new(width, stroke_color),
             egui::StrokeKind::Outside,
         );
         let label = match widget.kind {
@@ -640,45 +807,72 @@ pub(crate) fn ui_editor_ui(app: &mut EditorApp, ui: &mut Ui) {
         for kind in UiKind::ALL {
             if ui.button(format!("+ {}", kind.label())).clicked() {
                 let index = next.add(kind);
-                app.ui_selected_guid = next.widgets.get(index).map(|widget| widget.guid.clone());
+                app.ui_selection = next
+                    .widgets
+                    .get(index)
+                    .map(|widget| vec![widget.guid.clone()])
+                    .unwrap_or_default();
             }
         }
     });
     ui.horizontal(|ui| {
-        let selected = selected_widget(&next, app.ui_selected_guid.as_deref());
-        let has_selection = selected.is_some();
+        let primary = selected_widget(&next, app.ui_selection.last().map(String::as_str));
+        let has_selection = !app.ui_selection.is_empty();
+        let single = app.ui_selection.len() == 1;
         if ui
             .add_enabled(has_selection, egui::Button::new("Duplicar"))
             .clicked()
-            && let Some(index) = selected
         {
-            app.ui_selected_guid = next
-                .duplicate(index)
-                .map(|index| next.widgets[index].guid.clone());
+            let copies = next.duplicate_selected(&app.ui_selection);
+            if !copies.is_empty() {
+                app.ui_selection = copies;
+            }
         }
-        if ui
-            .add_enabled(has_selection, egui::Button::new("Subir"))
-            .clicked()
-            && let Some(index) = selected
+        if ui.add_enabled(single, egui::Button::new("Subir")).clicked()
+            && let Some(index) = primary
         {
             next.move_widget(index, -1);
         }
-        if ui
-            .add_enabled(has_selection, egui::Button::new("Bajar"))
-            .clicked()
-            && let Some(index) = selected
+        if ui.add_enabled(single, egui::Button::new("Bajar")).clicked()
+            && let Some(index) = primary
         {
             next.move_widget(index, 1);
         }
         if ui
             .add_enabled(has_selection, egui::Button::new("Borrar"))
             .clicked()
-            && let Some(index) = selected
         {
-            app.ui_selected_guid = None;
-            next.widgets.remove(index);
-            for (position, widget) in next.widgets.iter_mut().enumerate() {
-                widget.z = position as i32;
+            next.delete_selected(&app.ui_selection);
+            app.ui_selection.clear();
+        }
+    });
+    ui.horizontal(|ui| {
+        let can_align = app.ui_selection.len() >= 2;
+        for axis in UiAxis::ALL {
+            ui.label(format!("Alinear {}", axis.label()));
+            for mode in [AlignMode::Min, AlignMode::Center, AlignMode::Max] {
+                if ui
+                    .add_enabled(can_align, egui::Button::new(mode.label()))
+                    .on_hover_text("Alinea las coordenadas almacenadas; respeta el snap activo")
+                    .clicked()
+                {
+                    next.align_selection(&app.ui_selection, axis, mode, app.snap);
+                }
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let can_distribute = app.ui_selection.len() >= 3;
+        for axis in UiAxis::ALL {
+            if ui
+                .add_enabled(
+                    can_distribute,
+                    egui::Button::new(format!("Distribuir {}", axis.label())),
+                )
+                .on_hover_text("Reparte las coordenadas intermedias; respeta el snap activo")
+                .clicked()
+            {
+                next.distribute_selection(&app.ui_selection, axis, app.snap);
             }
         }
     });
@@ -699,19 +893,25 @@ pub(crate) fn ui_editor_ui(app: &mut EditorApp, ui: &mut Ui) {
                         },
                         widget.z
                     );
-                    if ui
-                        .selectable_label(
-                            app.ui_selected_guid.as_deref() == Some(widget.guid.as_str()),
-                            label,
-                        )
-                        .clicked()
-                    {
-                        app.ui_selected_guid = Some(widget.guid.clone());
+                    let selected = app.ui_selection.iter().any(|guid| guid == &widget.guid);
+                    if ui.selectable_label(selected, label).clicked() {
+                        let modifiers = ui.input(|input| input.modifiers);
+                        if modifiers.shift {
+                            app.ui_selection = select_range(&next, &app.ui_selection, &widget.guid);
+                        } else if modifiers.command {
+                            if selected {
+                                app.ui_selection.retain(|guid| guid != &widget.guid);
+                            } else {
+                                app.ui_selection.push(widget.guid.clone());
+                            }
+                        } else {
+                            app.ui_selection = vec![widget.guid.clone()];
+                        }
                     }
                 }
             });
         ui.vertical(|ui| {
-            widget_fields(ui, &mut next, app.ui_selected_guid.as_deref());
+            widget_fields(ui, &mut next, app.ui_selection.last().map(String::as_str));
         });
     });
     ui.separator();
@@ -719,7 +919,7 @@ pub(crate) fn ui_editor_ui(app: &mut EditorApp, ui: &mut Ui) {
         Color32::from_gray(150),
         "Vista previa en el editor; no se compila ni se envía al juego",
     );
-    preview(ui, &next);
+    preview(ui, &next, &app.ui_selection);
     if next != app.ui_document {
         app.commit_ui(next);
     }
@@ -727,6 +927,27 @@ pub(crate) fn ui_editor_ui(app: &mut EditorApp, ui: &mut Ui) {
 
 fn selected_widget(document: &UiDocument, guid: Option<&str>) -> Option<usize> {
     guid.and_then(|guid| document.position(guid))
+}
+
+fn select_range(document: &UiDocument, selection: &[String], guid: &str) -> Vec<String> {
+    let Some(clicked) = document.position(guid) else {
+        return vec![guid.to_owned()];
+    };
+    let Some(anchor) = selection
+        .last()
+        .and_then(|anchor| document.position(anchor))
+    else {
+        return vec![guid.to_owned()];
+    };
+    let (start, end) = if anchor <= clicked {
+        (anchor, clicked)
+    } else {
+        (clicked, anchor)
+    };
+    document.widgets[start..=end]
+        .iter()
+        .map(|widget| widget.guid.clone())
+        .collect()
 }
 
 fn widget_fields(ui: &mut Ui, document: &mut UiDocument, guid: Option<&str>) {
@@ -941,6 +1162,200 @@ mod tests {
             assert_eq!(widget.z, index as i32);
         }
         assert!(!document.move_widget(0, -1));
+    }
+
+    fn widget(seed: u64, x: f32, y: f32) -> UiWidget {
+        let mut widget = UiWidget::new(guid(seed), UiKind::Panel);
+        widget.x = x;
+        widget.y = y;
+        widget
+    }
+
+    #[test]
+    fn align_selection_uses_min_center_max_and_preserves_fields() {
+        let mut first = widget(10, 1.0, 9.0);
+        first.w = 120.0;
+        first.h = 40.0;
+        first.anchor = UiAnchor::BottomRight;
+        first.z = 0;
+        let mut second = widget(11, 3.0, 2.0);
+        second.z = 1;
+        let mut third = widget(12, 8.0, 8.0);
+        third.z = 2;
+        let mut document = UiDocument {
+            widgets: vec![first, second, third],
+            ..UiDocument::default()
+        };
+        let selection: Vec<String> = document
+            .widgets
+            .iter()
+            .map(|widget| widget.guid.clone())
+            .collect();
+
+        assert!(document.align_selection(&selection, UiAxis::X, AlignMode::Min, false));
+        assert_eq!(
+            document
+                .widgets
+                .iter()
+                .map(|widget| widget.x)
+                .collect::<Vec<_>>(),
+            [1.0, 1.0, 1.0]
+        );
+        assert_eq!(document.widgets[0].w, 120.0);
+        assert_eq!(document.widgets[0].h, 40.0);
+        assert_eq!(document.widgets[0].anchor, UiAnchor::BottomRight);
+        assert!(document.align_selection(&selection, UiAxis::Y, AlignMode::Max, false));
+        assert_eq!(
+            document
+                .widgets
+                .iter()
+                .map(|widget| widget.y)
+                .collect::<Vec<_>>(),
+            [9.0, 9.0, 9.0]
+        );
+        for (widget, y) in document.widgets.iter_mut().zip([9.0, 2.0, 8.0]) {
+            widget.y = y;
+        }
+        assert!(document.align_selection(&selection, UiAxis::Y, AlignMode::Center, false));
+        assert_eq!(
+            document
+                .widgets
+                .iter()
+                .map(|widget| widget.y)
+                .collect::<Vec<_>>(),
+            [5.5, 5.5, 5.5]
+        );
+        assert!(!document.align_selection(&selection, UiAxis::X, AlignMode::Min, false));
+    }
+
+    #[test]
+    fn align_selection_snaps_the_target_to_the_existing_grid() {
+        let mut document = UiDocument {
+            widgets: vec![widget(13, 0.1, 0.0), widget(14, 1.0, 0.0)],
+            ..UiDocument::default()
+        };
+        let selection: Vec<String> = document
+            .widgets
+            .iter()
+            .map(|widget| widget.guid.clone())
+            .collect();
+
+        assert!(document.align_selection(&selection, UiAxis::X, AlignMode::Center, true));
+
+        assert_eq!(
+            document
+                .widgets
+                .iter()
+                .map(|widget| widget.x)
+                .collect::<Vec<_>>(),
+            [0.5, 0.5]
+        );
+    }
+
+    #[test]
+    fn distribute_selection_keeps_extremes_and_snaps_only_the_interior() {
+        let mut document = UiDocument {
+            widgets: vec![
+                widget(15, 10.0, 1.0),
+                widget(16, 0.0, 2.0),
+                widget(17, 5.0, 3.0),
+                widget(18, 20.0, 4.0),
+            ],
+            ..UiDocument::default()
+        };
+        let selection: Vec<String> = document
+            .widgets
+            .iter()
+            .map(|widget| widget.guid.clone())
+            .collect();
+
+        assert!(document.distribute_selection(&selection, UiAxis::X, false));
+
+        let values: Vec<f32> = document.widgets.iter().map(|widget| widget.x).collect();
+        assert!((values[0] - 40.0 / 3.0).abs() < 1e-5);
+        assert_eq!(values[1], 0.0);
+        assert!((values[2] - 20.0 / 3.0).abs() < 1e-5);
+        assert_eq!(values[3], 20.0);
+        assert_eq!(
+            document
+                .widgets
+                .iter()
+                .map(|widget| widget.y)
+                .collect::<Vec<_>>(),
+            [1.0, 2.0, 3.0, 4.0]
+        );
+
+        let mut snapped = UiDocument {
+            widgets: vec![
+                widget(19, 0.0, 0.0),
+                widget(20, 0.1, 0.0),
+                widget(21, 1.1, 0.0),
+            ],
+            ..UiDocument::default()
+        };
+        let selection: Vec<String> = snapped
+            .widgets
+            .iter()
+            .map(|widget| widget.guid.clone())
+            .collect();
+        assert!(snapped.distribute_selection(&selection, UiAxis::X, true));
+        assert_eq!(snapped.widgets[1].x, 0.5);
+    }
+
+    #[test]
+    fn ui_alignment_and_distribution_require_the_minimum_selection() {
+        let mut document = UiDocument {
+            widgets: vec![
+                widget(22, 4.0, 0.0),
+                widget(23, 4.0, 0.0),
+                widget(24, 4.0, 0.0),
+            ],
+            ..UiDocument::default()
+        };
+        let selection: Vec<String> = document
+            .widgets
+            .iter()
+            .map(|widget| widget.guid.clone())
+            .collect();
+
+        assert!(!document.align_selection(&selection[..1], UiAxis::X, AlignMode::Min, false));
+        assert!(!document.distribute_selection(&selection[..2], UiAxis::X, false));
+        assert!(!document.distribute_selection(&selection, UiAxis::X, false));
+        assert!(!document.align_selection(&selection, UiAxis::X, AlignMode::Min, false));
+    }
+
+    #[test]
+    fn multi_selection_duplicates_deletes_and_extends_by_document_order() {
+        let mut document = UiDocument {
+            widgets: vec![
+                widget(25, 0.0, 0.0),
+                widget(26, 10.0, 0.0),
+                widget(27, 20.0, 0.0),
+                widget(28, 30.0, 0.0),
+            ],
+            ..UiDocument::default()
+        };
+        let guids: Vec<String> = document
+            .widgets
+            .iter()
+            .map(|widget| widget.guid.clone())
+            .collect();
+
+        let range = select_range(&document, &[guids[1].clone()], &guids[3]);
+        assert_eq!(range, guids[1..=3].to_vec());
+        let range = select_range(&document, &[guids[3].clone()], &guids[0]);
+        assert_eq!(range, guids[..=3].to_vec());
+
+        let copies = document.duplicate_selected(&[guids[0].clone(), guids[2].clone()]);
+        assert_eq!(copies.len(), 2);
+        assert_eq!(document.widgets.len(), 6);
+        assert!(copies.iter().all(|guid| !guids.contains(guid)));
+
+        let removed = document.delete_selected(&[guids[0].clone(), guids[2].clone()]);
+        assert_eq!(removed, 2);
+        for (position, widget) in document.widgets.iter().enumerate() {
+            assert_eq!(widget.z, position as i32);
+        }
     }
 
     #[test]

@@ -317,7 +317,7 @@ impl EditorApp {
         self.ui_undo.clear();
         self.ui_redo.clear();
         self.ui_map_stamp = 0;
-        self.ui_selected_guid = None;
+        self.ui_selection.clear();
         self.selection_anchor = None;
         self.preview.clear();
         self.drag = CanvasDrag::None;

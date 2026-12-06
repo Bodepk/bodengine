@@ -139,6 +139,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [120](ADR-120-cierre-fase-12.md) | Cierre de la Fase 12 del editor (E107) | Aceptada |
 | [121](ADR-121-fase-13-editor-ui-prefabs.md) | Fase 13 del editor: cierre de assets y edición visual de UI | Aceptada |
 | [122](ADR-122-reparacion-prefabs.md) | Reparación de dependencias en plantillas de prefab (E108) | Aceptada |
+| [123](ADR-123-seleccion-multiple-ui.md) | Selección múltiple y alineación de widgets de UI (E109) | Aceptada |
 
 ## Consecuencias
 

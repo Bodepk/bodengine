@@ -161,8 +161,8 @@ pub(crate) struct EditorApp {
     pub(crate) ui_undo: Vec<UiDocument>,
     pub(crate) ui_redo: Vec<UiDocument>,
     pub(crate) ui_map_stamp: u64,
-    /// Widget seleccionado en la ventana de UI; no se persiste.
-    pub(crate) ui_selected_guid: Option<String>,
+    /// Widgets seleccionados en la ventana de UI; no se persiste.
+    pub(crate) ui_selection: Vec<String>,
     /// Ventana de entorno; solo se persiste si está abierta (E54).
     pub(crate) show_environment: bool,
     /// Ventana del editor de UI; solo se persiste si está abierta (E56).
@@ -343,7 +343,7 @@ impl EditorApp {
             ui_undo: Vec::new(),
             ui_redo: Vec::new(),
             ui_map_stamp: 0,
-            ui_selected_guid: None,
+            ui_selection: Vec::new(),
             show_environment: settings.show_environment,
             show_ui_editor: settings.show_ui_editor,
             view_mode: settings.view_mode,
@@ -811,7 +811,7 @@ impl EditorApp {
             self.set_status_level(crate::status::Level::Warn, warning.clone());
         }
         self.ui_document = document;
-        self.ui_selected_guid = None;
+        self.ui_selection.clear();
         self.ui_map_stamp = stamp;
         self.ui_undo.clear();
         self.ui_redo.clear();
@@ -1140,7 +1140,7 @@ impl EditorApp {
                 let current = self.ui_document.clone();
                 self.ui_redo.push(current);
                 self.restore_ui(previous);
-                self.ui_selected_guid = None;
+                self.ui_selection.clear();
             }
             self.revision += 1;
             self.set_status("");
@@ -1177,7 +1177,7 @@ impl EditorApp {
                 let current = self.ui_document.clone();
                 self.ui_undo.push(current);
                 self.restore_ui(next);
-                self.ui_selected_guid = None;
+                self.ui_selection.clear();
             }
             self.revision += 1;
             self.set_status("");
