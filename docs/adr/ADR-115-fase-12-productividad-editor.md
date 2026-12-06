@@ -18,7 +18,7 @@ Se define la **Fase 12 del editor** como cinco hitos incrementales, cada uno con
 - **E104 / H46**: alinear y distribuir la selección, con snap configurable (ADR-117).
 - **E105 / H47**: autoguardado y recuperación tras cierre inesperado (ADR-118).
 - **E106 / H48**: reparación de dependencias de assets y GUIDs (ADR-119). Se descarta incluir prefabs anidados en esta fase porque exigiría ampliar el esquema v2.
-- **E107 / H49**: cierre documental de la fase (ADR-120, por redactar).
+- **E107 / H49**: cierre documental de la fase (ADR-120).
 
 Se mantienen las restricciones de las fases anteriores:
 

@@ -2,7 +2,7 @@
 
 - Estado: Aceptada
 - Fecha: 2026-12-05
-- Relacionada: [ADR-115](ADR-115-fase-12-productividad-editor.md) (Fase 12), [ADR-116](ADR-116-ocultar-bloquear-entidades.md) (ocultar y bloquear), [ADR-041](ADR-041-snap-rotacion-escala.md) (snap), [ADR-045](ADR-045-historial-undo-redo-etiquetas.md) (historial), [ADR-092](ADR-092-particion-app-rs-seleccion-comandos.md) (comandos de selección)
+- Relacionada: [ADR-115](ADR-115-fase-12-productividad-editor.md) (Fase 12), [ADR-116](ADR-116-ocultar-bloquear-entidades.md) (ocultar y bloquear), [ADR-041](ADR-041-snap-rotacion-escala.md) (snap), [ADR-045](ADR-045-historial-editor.md) (historial), [ADR-092](ADR-092-particion-app-rs-seleccion-comandos.md) (comandos de selección)
 
 ## Contexto
 

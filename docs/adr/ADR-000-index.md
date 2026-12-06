@@ -136,6 +136,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [117](ADR-117-alinear-distribuir-seleccion.md) | Alinear y distribuir la selección (E104) | Aceptada |
 | [118](ADR-118-autoguardado-recuperacion.md) | Autoguardado y recuperación tras un cierre inesperado (E105) | Aceptada |
 | [119](ADR-119-reparacion-dependencias-assets.md) | Reparación de dependencias de assets y GUIDs (E106) | Aceptada |
+| [120](ADR-120-cierre-fase-12.md) | Cierre de la Fase 12 del editor (E107) | Aceptada |
 
 ## Consecuencias
 
