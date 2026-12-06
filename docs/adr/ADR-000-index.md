@@ -142,6 +142,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [123](ADR-123-seleccion-multiple-ui.md) | Selección múltiple y alineación de widgets de UI (E109) | Aceptada |
 | [124](ADR-124-manipulacion-directa-ui.md) | Manipulación directa de widgets en el lienzo de UI (E110) | Aceptada |
 | [125](ADR-125-autoguardado-configurable.md) | Autoguardado configurable y gestión de recuperación (E111) | Aceptada |
+| [126](ADR-126-cierre-fase-13.md) | Cierre de la Fase 13 del editor (E112) | Aceptada |
 
 ## Consecuencias
 
