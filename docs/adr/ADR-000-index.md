@@ -137,6 +137,8 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [118](ADR-118-autoguardado-recuperacion.md) | Autoguardado y recuperación tras un cierre inesperado (E105) | Aceptada |
 | [119](ADR-119-reparacion-dependencias-assets.md) | Reparación de dependencias de assets y GUIDs (E106) | Aceptada |
 | [120](ADR-120-cierre-fase-12.md) | Cierre de la Fase 12 del editor (E107) | Aceptada |
+| [121](ADR-121-fase-13-editor-ui-prefabs.md) | Fase 13 del editor: cierre de assets y edición visual de UI | Aceptada |
+| [122](ADR-122-reparacion-prefabs.md) | Reparación de dependencias en plantillas de prefab (E108) | Aceptada |
 
 ## Consecuencias
 
