@@ -1515,6 +1515,65 @@ impl Engine {
         info
     }
 
+    /// Evalúa un clip de sprite de la escena cargada (ADR-128, H55).
+    fn scene_sprite_animation_sample(
+        &self,
+        entity_id: u64,
+        clip_name: &str,
+        elapsed_ns: u64,
+    ) -> ffi::AnimationSampleCpp {
+        let Some(scene) = self.scene() else {
+            return ffi::AnimationSampleCpp::default();
+        };
+        let Some(entity) = scene.entities.iter().find(|entity| entity.id == entity_id) else {
+            return ffi::AnimationSampleCpp::default();
+        };
+        for component in &entity.components {
+            let Component::Sprite {
+                meta, animations, ..
+            } = component
+            else {
+                continue;
+            };
+            let Some(clip) = animations.iter().find(|clip| clip.name == clip_name) else {
+                continue;
+            };
+            return match clip.sample(*meta, elapsed_ns) {
+                Ok(sample) => ffi::AnimationSampleCpp {
+                    frame: sample.frame,
+                    finished: sample.finished,
+                    valid: true,
+                },
+                Err(_) => ffi::AnimationSampleCpp::default(),
+            };
+        }
+        ffi::AnimationSampleCpp::default()
+    }
+
+    /// Instancia un prefab en la escena cargada (ADR-129, H56).
+    ///
+    /// Devuelve el número de entidades insertadas, o 0 si no hay documento,
+    /// el prefab no existe o los ids colisionan. No escribe en disco.
+    fn scene_instantiate_prefab(&mut self, name: &str, next_id: u64) -> u32 {
+        let Some(entities) = self
+            .scene()
+            .and_then(|scene| scene.instantiate_prefab(name, next_id))
+        else {
+            return 0;
+        };
+        let count = entities.len() as u32;
+        let Some(editor) = self.editor.as_mut() else {
+            return 0;
+        };
+        if editor
+            .apply(EditorCommand::PasteEntities { entities })
+            .is_err()
+        {
+            return 0;
+        }
+        count
+    }
+
     fn load_sound(&mut self, asset: &str) -> u64 {
         let Some(path) = safe_asset_path(&self.assets_dir, asset) else {
             return 0;
@@ -2118,6 +2177,14 @@ mod ffi {
         size_y: f32,
     }
 
+    /// Resultado de evaluar una animación de sprite en CPU (ADR-128).
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    struct AnimationSampleCpp {
+        frame: u32,
+        finished: bool,
+        valid: bool,
+    }
+
     unsafe extern "C++" {
         include!("lunar_bridge/game.h");
 
@@ -2279,6 +2346,13 @@ mod ffi {
         fn save_scene_as(self: &mut Engine, path: &str) -> bool;
         fn save_scene_current(self: &mut Engine) -> bool;
         fn scene_path(self: &Engine) -> String;
+        fn scene_sprite_animation_sample(
+            self: &Engine,
+            entity_id: u64,
+            clip_name: &str,
+            elapsed_ns: u64,
+        ) -> AnimationSampleCpp;
+        fn scene_instantiate_prefab(self: &mut Engine, name: &str, next_id: u64) -> u32;
         fn scene_is_dirty(self: &Engine) -> bool;
         fn scene_can_undo(self: &Engine) -> bool;
         fn scene_can_redo(self: &Engine) -> bool;
@@ -2630,6 +2704,121 @@ mod tests {
             .expect("cuerpo fijo");
         assert_eq!(ground.shape_kind, 2);
         assert!(ground.half_x > 0.0 && ground.half_y > 0.0);
+    }
+
+    #[test]
+    fn scene_sprite_animation_sample_is_deterministic() {
+        let (config, dir) = temp_scene_config();
+        let scene = lunar_scenes::Scene {
+            version: lunar_scenes::SCENE_VERSION,
+            name: Some("anim".to_owned()),
+            prefabs: Vec::new(),
+            entities: vec![lunar_scenes::SceneEntity {
+                id: 7,
+                name: Some("hero".to_owned()),
+                parent: None,
+                transform: lunar_scenes::Transform::default(),
+                components: vec![lunar_scenes::Component::Sprite {
+                    asset: "hero.png".to_owned(),
+                    meta: lunar_scenes::SpriteMeta {
+                        frame_width: 16,
+                        frame_height: 16,
+                        columns: 4,
+                        rows: 1,
+                        fps: 10.0,
+                        looping: true,
+                    },
+                    animations: vec![
+                        lunar_scenes::AnimationClip {
+                            name: "run".to_owned(),
+                            frames: vec![0, 1, 2, 3],
+                            fps: 10.0,
+                            looping: true,
+                        },
+                        lunar_scenes::AnimationClip {
+                            name: "hit".to_owned(),
+                            frames: vec![2, 1],
+                            fps: 10.0,
+                            looping: false,
+                        },
+                    ],
+                }],
+            }],
+        };
+        scene
+            .save_to_path(dir.join("scene.json"))
+            .expect("scene save");
+        let mut engine = new_game_engine(config);
+        assert!(engine.load_scene("scene.json"));
+
+        let missing = engine.scene_sprite_animation_sample(999, "run", 0);
+        assert!(!missing.valid);
+        let bad_clip = engine.scene_sprite_animation_sample(7, "missing", 0);
+        assert!(!bad_clip.valid);
+
+        let a = engine.scene_sprite_animation_sample(7, "run", 0);
+        assert!(a.valid && !a.finished);
+        assert_eq!(a.frame, 0);
+        let b = engine.scene_sprite_animation_sample(7, "run", 100_000_000);
+        assert_eq!(b.frame, 1);
+        let c = engine.scene_sprite_animation_sample(7, "run", 400_000_000);
+        assert_eq!(c.frame, 0); // loop
+
+        let hit_end = engine.scene_sprite_animation_sample(7, "hit", 100_000_000);
+        assert!(hit_end.valid && hit_end.finished);
+        assert_eq!(hit_end.frame, 1);
+    }
+
+    #[test]
+    fn scene_instantiate_prefab_adds_entities_and_undoes() {
+        let (config, dir) = temp_scene_config();
+        let scene = lunar_scenes::Scene {
+            version: lunar_scenes::SCENE_VERSION,
+            name: Some("prefab".to_owned()),
+            prefabs: vec![lunar_scenes::Prefab {
+                name: "hero".to_owned(),
+                entities: vec![
+                    lunar_scenes::SceneEntity {
+                        id: 1,
+                        name: Some("root".to_owned()),
+                        parent: None,
+                        transform: lunar_scenes::Transform::default(),
+                        components: Vec::new(),
+                    },
+                    lunar_scenes::SceneEntity {
+                        id: 2,
+                        name: Some("child".to_owned()),
+                        parent: Some(1),
+                        transform: lunar_scenes::Transform::default(),
+                        components: Vec::new(),
+                    },
+                ],
+            }],
+            entities: Vec::new(),
+        };
+        scene
+            .save_to_path(dir.join("scene.json"))
+            .expect("scene save");
+        let mut engine = new_game_engine(config);
+        assert!(engine.load_scene("scene.json"));
+        assert_eq!(engine.scene_instantiate_prefab("missing", 100), 0);
+        assert_eq!(engine.entity_count(), 0);
+
+        let count = engine.scene_instantiate_prefab("hero", 100);
+        assert_eq!(count, 2);
+        assert_eq!(engine.entity_count(), 2);
+        assert!(engine.scene_is_dirty());
+        let root = engine.entity(0);
+        let child = engine.entity(1);
+        assert_eq!(root.id, 100);
+        assert_eq!(child.id, 101);
+        assert_eq!(child.name, "child");
+        // parent relation is preserved in scene internals; exposed entity POD does not carry parent,
+        // but undo proves the command was atomic and applied.
+        assert!(engine.scene_undo());
+        assert_eq!(engine.entity_count(), 0);
+        assert!(engine.scene_redo());
+        assert_eq!(engine.entity_count(), 2);
     }
 
     #[test]
