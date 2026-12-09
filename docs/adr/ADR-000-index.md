@@ -143,6 +143,9 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [124](ADR-124-manipulacion-directa-ui.md) | Manipulación directa de widgets en el lienzo de UI (E110) | Aceptada |
 | [125](ADR-125-autoguardado-configurable.md) | Autoguardado configurable y gestión de recuperación (E111) | Aceptada |
 | [126](ADR-126-cierre-fase-13.md) | Cierre de la Fase 13 del editor (E112) | Aceptada |
+| [127](ADR-127-fase-14-runtime-datos-sin-gpu.md) | Fase 14: paridad de datos 2D sin GPU | Aceptada |
+| [128](ADR-128-animacion-sprites-cpu.md) | Evaluación de animación de sprites en CPU (H55) | Aceptada |
+| [129](ADR-129-instanciacion-prefabs-bridge.md) | Instanciación de prefabs en runtime/bridge (H56) | Aceptada |
 
 ## Consecuencias
 
