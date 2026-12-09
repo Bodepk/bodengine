@@ -1574,6 +1574,157 @@ impl Engine {
         count
     }
 
+    fn scene_name(&self) -> String {
+        self.scene()
+            .and_then(|scene| scene.name.clone())
+            .unwrap_or_default()
+    }
+
+    fn scene_prefab_count(&self) -> u32 {
+        self.scene().map_or(0, |scene| scene.prefabs.len() as u32)
+    }
+
+    fn scene_prefab_name(&self, index: u32) -> String {
+        self.scene()
+            .and_then(|scene| scene.prefabs.get(index as usize))
+            .map(|prefab| prefab.name.clone())
+            .unwrap_or_default()
+    }
+
+    fn scene_entity_info(&self, index: u32) -> ffi::EntityInfoV2 {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+        else {
+            return ffi::EntityInfoV2::default();
+        };
+        let mut info = ffi::EntityInfoV2 {
+            id: entity.id,
+            name: entity.name.clone().unwrap_or_default(),
+            tx: entity.transform.translation[0],
+            ty: entity.transform.translation[1],
+            tz: entity.transform.translation[2],
+            qx: entity.transform.rotation[0],
+            qy: entity.transform.rotation[1],
+            qz: entity.transform.rotation[2],
+            qw: entity.transform.rotation[3],
+            sx: entity.transform.scale[0],
+            sy: entity.transform.scale[1],
+            sz: entity.transform.scale[2],
+            component_count: entity.components.len() as u32,
+            ..Default::default()
+        };
+        for component in &entity.components {
+            match component {
+                Component::Sprite { .. } => info.has_sprite = true,
+                Component::Audio { .. } => info.has_audio = true,
+                Component::PrefabRef { .. } => info.has_prefab_ref = true,
+                Component::Collider2D { .. } => info.has_collider2d = true,
+                Component::Collider3D { .. } => info.has_collider3d = true,
+                _ => {}
+            }
+        }
+        info
+    }
+
+    fn scene_entity_sprite(&self, index: u32) -> ffi::SpriteInfoCpp {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+        else {
+            return ffi::SpriteInfoCpp::default();
+        };
+        for component in &entity.components {
+            if let Component::Sprite {
+                asset,
+                meta,
+                animations,
+            } = component
+            {
+                return ffi::SpriteInfoCpp {
+                    valid: true,
+                    asset: asset.clone(),
+                    frame_width: meta.frame_width,
+                    frame_height: meta.frame_height,
+                    columns: meta.columns,
+                    rows: meta.rows,
+                    fps: meta.fps,
+                    looping: meta.looping,
+                    animation_count: animations.len() as u32,
+                };
+            }
+        }
+        ffi::SpriteInfoCpp::default()
+    }
+
+    fn scene_entity_sprite_clip(
+        &self,
+        entity_index: u32,
+        clip_index: u32,
+    ) -> ffi::AnimationClipInfoCpp {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(entity_index as usize))
+        else {
+            return ffi::AnimationClipInfoCpp::default();
+        };
+        for component in &entity.components {
+            if let Component::Sprite { animations, .. } = component {
+                let Some(clip) = animations.get(clip_index as usize) else {
+                    return ffi::AnimationClipInfoCpp::default();
+                };
+                return ffi::AnimationClipInfoCpp {
+                    valid: true,
+                    name: clip.name.clone(),
+                    fps: clip.fps,
+                    looping: clip.looping,
+                    frame_count: clip.frames.len() as u32,
+                };
+            }
+        }
+        ffi::AnimationClipInfoCpp::default()
+    }
+
+    fn scene_entity_audio(&self, index: u32) -> ffi::AudioInfoCpp {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+        else {
+            return ffi::AudioInfoCpp::default();
+        };
+        for component in &entity.components {
+            if let Component::Audio {
+                asset,
+                volume,
+                autoplay,
+            } = component
+            {
+                return ffi::AudioInfoCpp {
+                    valid: true,
+                    asset: asset.clone(),
+                    volume: *volume,
+                    autoplay: *autoplay,
+                };
+            }
+        }
+        ffi::AudioInfoCpp::default()
+    }
+
+    fn scene_entity_prefab_ref(&self, index: u32) -> String {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+        else {
+            return String::new();
+        };
+        for component in &entity.components {
+            if let Component::PrefabRef { name } = component {
+                return name.clone();
+            }
+        }
+        String::new()
+    }
+
     fn load_sound(&mut self, asset: &str) -> u64 {
         let Some(path) = safe_asset_path(&self.assets_dir, asset) else {
             return 0;
@@ -2185,6 +2336,62 @@ mod ffi {
         valid: bool,
     }
 
+    /// Read-model v2 de una entidad de escena (ADR-130). Aditivo: no reemplaza EntityInfo.
+    #[derive(Debug, Default, Clone, PartialEq)]
+    struct EntityInfoV2 {
+        id: u64,
+        name: String,
+        tx: f32,
+        ty: f32,
+        tz: f32,
+        qx: f32,
+        qy: f32,
+        qz: f32,
+        qw: f32,
+        sx: f32,
+        sy: f32,
+        sz: f32,
+        component_count: u32,
+        has_sprite: bool,
+        has_audio: bool,
+        has_prefab_ref: bool,
+        has_collider2d: bool,
+        has_collider3d: bool,
+    }
+
+    /// Info de sprite v2 (primer componente sprite de la entidad).
+    #[derive(Debug, Default, Clone, PartialEq)]
+    struct SpriteInfoCpp {
+        valid: bool,
+        asset: String,
+        frame_width: u32,
+        frame_height: u32,
+        columns: u32,
+        rows: u32,
+        fps: f32,
+        looping: bool,
+        animation_count: u32,
+    }
+
+    /// Info de clip de animación.
+    #[derive(Debug, Default, Clone, PartialEq)]
+    struct AnimationClipInfoCpp {
+        valid: bool,
+        name: String,
+        fps: f32,
+        looping: bool,
+        frame_count: u32,
+    }
+
+    /// Info de audio.
+    #[derive(Debug, Default, Clone, PartialEq)]
+    struct AudioInfoCpp {
+        valid: bool,
+        asset: String,
+        volume: f32,
+        autoplay: bool,
+    }
+
     unsafe extern "C++" {
         include!("lunar_bridge/game.h");
 
@@ -2353,6 +2560,18 @@ mod ffi {
             elapsed_ns: u64,
         ) -> AnimationSampleCpp;
         fn scene_instantiate_prefab(self: &mut Engine, name: &str, next_id: u64) -> u32;
+        fn scene_name(self: &Engine) -> String;
+        fn scene_prefab_count(self: &Engine) -> u32;
+        fn scene_prefab_name(self: &Engine, index: u32) -> String;
+        fn scene_entity_info(self: &Engine, index: u32) -> EntityInfoV2;
+        fn scene_entity_sprite(self: &Engine, index: u32) -> SpriteInfoCpp;
+        fn scene_entity_sprite_clip(
+            self: &Engine,
+            entity_index: u32,
+            clip_index: u32,
+        ) -> AnimationClipInfoCpp;
+        fn scene_entity_audio(self: &Engine, index: u32) -> AudioInfoCpp;
+        fn scene_entity_prefab_ref(self: &Engine, index: u32) -> String;
         fn scene_is_dirty(self: &Engine) -> bool;
         fn scene_can_undo(self: &Engine) -> bool;
         fn scene_can_redo(self: &Engine) -> bool;
@@ -2449,7 +2668,9 @@ mod tests {
 
     /// Escena mínima en un directorio temporal, sin tocar los assets del repo.
     fn temp_scene_config() -> (ffi::GameConfig, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("lunar_h17_{}", std::process::id()));
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("lunar_h17_{}_{}", std::process::id(), n));
         std::fs::create_dir_all(&dir).expect("directorio temporal");
         let scene = r#"{"version":1,"name":"temp","entities":[]}"#;
         std::fs::write(dir.join("scene.json"), scene).expect("escena inicial");
@@ -2819,6 +3040,99 @@ mod tests {
         assert_eq!(engine.entity_count(), 0);
         assert!(engine.scene_redo());
         assert_eq!(engine.entity_count(), 2);
+    }
+
+    #[test]
+    fn scene_v2_read_model_exposes_entities_prefabs_and_components() {
+        let (config, dir) = temp_scene_config();
+        let scene = lunar_scenes::Scene {
+            version: lunar_scenes::SCENE_VERSION,
+            name: Some("demo".to_owned()),
+            prefabs: vec![lunar_scenes::Prefab {
+                name: "hero".to_owned(),
+                entities: vec![lunar_scenes::SceneEntity::new(1)],
+            }],
+            entities: vec![lunar_scenes::SceneEntity {
+                id: 7,
+                name: Some("hero".to_owned()),
+                parent: None,
+                transform: lunar_scenes::Transform {
+                    translation: [1.0, 2.0, 3.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [4.0, 5.0, 6.0],
+                },
+                components: vec![
+                    lunar_scenes::Component::Sprite {
+                        asset: "hero.png".to_owned(),
+                        meta: lunar_scenes::SpriteMeta {
+                            frame_width: 16,
+                            frame_height: 16,
+                            columns: 4,
+                            rows: 1,
+                            fps: 10.0,
+                            looping: true,
+                        },
+                        animations: vec![lunar_scenes::AnimationClip {
+                            name: "run".to_owned(),
+                            frames: vec![0, 1, 2, 3],
+                            fps: 10.0,
+                            looping: true,
+                        }],
+                    },
+                    lunar_scenes::Component::Audio {
+                        asset: "sfx.wav".to_owned(),
+                        volume: 0.5,
+                        autoplay: true,
+                    },
+                    lunar_scenes::Component::PrefabRef {
+                        name: "hero".to_owned(),
+                    },
+                ],
+            }],
+        };
+        scene
+            .save_to_path(dir.join("scene.json"))
+            .expect("scene save");
+        let mut engine = new_game_engine(config);
+        assert!(engine.load_scene("scene.json"));
+
+        assert_eq!(engine.scene_name(), "demo");
+        assert_eq!(engine.scene_prefab_count(), 1);
+        assert_eq!(engine.scene_prefab_name(0), "hero");
+        assert_eq!(engine.scene_prefab_name(1), "");
+
+        let info = engine.scene_entity_info(0);
+        assert_eq!(info.id, 7);
+        assert_eq!(info.name, "hero");
+        assert_eq!(info.tx, 1.0);
+        assert_eq!(info.ty, 2.0);
+        assert_eq!(info.tz, 3.0);
+        assert_eq!(info.sx, 4.0);
+        assert_eq!(info.sy, 5.0);
+        assert_eq!(info.sz, 6.0);
+        assert_eq!(info.component_count, 3);
+        assert!(info.has_sprite && info.has_audio && info.has_prefab_ref);
+        assert!(!info.has_collider2d && !info.has_collider3d);
+
+        let sprite = engine.scene_entity_sprite(0);
+        assert!(sprite.valid);
+        assert_eq!(sprite.asset, "hero.png");
+        assert_eq!(sprite.columns, 4);
+        assert_eq!(sprite.animation_count, 1);
+        let clip = engine.scene_entity_sprite_clip(0, 0);
+        assert!(clip.valid);
+        assert_eq!(clip.name, "run");
+        assert_eq!(clip.frame_count, 4);
+        assert!(!engine.scene_entity_sprite_clip(0, 1).valid);
+
+        let audio = engine.scene_entity_audio(0);
+        assert!(audio.valid);
+        assert_eq!(audio.asset, "sfx.wav");
+        assert_eq!(audio.volume, 0.5);
+        assert!(audio.autoplay);
+
+        assert_eq!(engine.scene_entity_prefab_ref(0), "hero");
+        assert_eq!(engine.scene_entity_info(1).id, 0); // default
     }
 
     #[test]

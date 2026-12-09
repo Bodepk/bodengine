@@ -8,6 +8,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 
 - ADR-127/ADR-128 (H55, sin GPU): evaluación determinista de animación de sprites en CPU (`AnimationClip::sample`, `AnimationSample`) en `lunar_scenes`, y consulta aditiva C++ `scene_sprite_animation_sample` en `lunar_bridge` para muestrear clips por entidad/tiempo sin render.
 - ADR-129 (H56, sin GPU): instanciación de prefabs desde la bridge C++ (`scene_instantiate_prefab`) reutilizando `Scene::instantiate_prefab` y `EditorCommand::PasteEntities`, con ids remapeados, undo/redo y sin escritura en disco.
+- ADR-130 (H57, sin GPU): read-model aditivo de escena v2 en la bridge C++ (`scene_name`, prefabs, `EntityInfoV2`, sprite/clip/audio/prefab ref) para consultar datos en runtime/headless sin exponer tipos internos.
 
 - ADR-054: `InputState::edge_epoch()` y `clear_edges()` para distinguir flancos nuevos de pendientes, y callbacks aditivos `PlatformApp::on_cursor_left()` y `on_focus_lost()` sin cambios en la ABI `0.2.0`.
 - ADR-055: `AudioPlayer::prune_finished()` para retirar reproducciones terminadas; los ids públicos de la bridge se podan en cada frame.

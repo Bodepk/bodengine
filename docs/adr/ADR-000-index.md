@@ -146,6 +146,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [127](ADR-127-fase-14-runtime-datos-sin-gpu.md) | Fase 14: paridad de datos 2D sin GPU | Aceptada |
 | [128](ADR-128-animacion-sprites-cpu.md) | Evaluación de animación de sprites en CPU (H55) | Aceptada |
 | [129](ADR-129-instanciacion-prefabs-bridge.md) | Instanciación de prefabs en runtime/bridge (H56) | Aceptada |
+| [130](ADR-130-read-model-escena-v2-cpp.md) | Read-model de escena v2 desde C++ (H57) | Aceptada |
 
 ## Consecuencias
 
