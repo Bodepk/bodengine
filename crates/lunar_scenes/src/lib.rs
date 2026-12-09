@@ -210,6 +210,15 @@ impl SpriteMeta {
     }
 }
 
+/// Resultado de evaluar un clip en un instante.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnimationSample {
+    /// Índice de celda dentro de la hoja de sprites.
+    pub frame: u32,
+    /// `true` cuando un clip sin bucle ha llegado a su último frame.
+    pub finished: bool,
+}
+
 /// Clip de animación sobre los fotogramas de una hoja.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -218,6 +227,57 @@ pub struct AnimationClip {
     pub frames: Vec<u32>,
     pub fps: f32,
     pub looping: bool,
+}
+
+impl AnimationClip {
+    /// Evalúa el clip en `elapsed_ns` nanosegundos (ADR-128).
+    ///
+    /// La evaluación es pura y determinista: usa aritmética entera sobre
+    /// nanosegundos, sin reloj del sistema ni GPU. `fps` debe ser finito y > 0,
+    /// `frames` no puede estar vacío y cada frame debe caber en `meta`.
+    pub fn sample(&self, meta: SpriteMeta, elapsed_ns: u64) -> Result<AnimationSample, SceneError> {
+        if self.frames.is_empty()
+            || !self.fps.is_finite()
+            || self.fps <= 0.0
+            || !meta.fps.is_finite()
+            || meta.fps < 0.0
+        {
+            return Err(SceneError::InvalidAnimation(self.name.clone()));
+        }
+        let frame_count = meta.frame_count();
+        if frame_count == 0 {
+            return Err(SceneError::InvalidSpriteMeta(format!("{meta:?}")));
+        }
+        if self.frames.iter().any(|frame| *frame >= frame_count) {
+            return Err(SceneError::InvalidAnimation(self.name.clone()));
+        }
+        let frame_duration_ns = frame_duration_ns(self.fps)
+            .ok_or_else(|| SceneError::InvalidAnimation(self.name.clone()))?;
+        let index = elapsed_ns / frame_duration_ns;
+        let len = self.frames.len() as u64;
+        let (sample_index, finished) = if self.looping {
+            ((index % len) as usize, false)
+        } else {
+            let sample_index = index.min(len - 1) as usize;
+            (sample_index, index >= len - 1)
+        };
+        Ok(AnimationSample {
+            frame: self.frames[sample_index],
+            finished,
+        })
+    }
+}
+
+/// Duración de un frame en nanosegundos, o `None` si `fps` no es usable.
+fn frame_duration_ns(fps: f32) -> Option<u64> {
+    if !fps.is_finite() || fps <= 0.0 {
+        return None;
+    }
+    let ns = (1_000_000_000.0f64 / (fps as f64)).round();
+    if !ns.is_finite() || ns < 1.0 {
+        return None;
+    }
+    Some(ns as u64)
 }
 
 /// Plantilla de entidades declarada en la escena.
@@ -730,6 +790,144 @@ fn validate_asset_path(path: &str) -> Result<(), SceneError> {
         Ok(())
     } else {
         Err(SceneError::InvalidAssetPath(path.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    fn meta_4x1() -> SpriteMeta {
+        SpriteMeta {
+            frame_width: 16,
+            frame_height: 16,
+            columns: 4,
+            rows: 1,
+            fps: 10.0,
+            looping: true,
+        }
+    }
+
+    fn clip(frames: &[u32], fps: f32, looping: bool) -> AnimationClip {
+        AnimationClip {
+            name: "run".to_owned(),
+            frames: frames.to_vec(),
+            fps,
+            looping,
+        }
+    }
+
+    #[test]
+    fn sample_at_zero_returns_first_frame() {
+        let sample = clip(&[2, 1, 3], 10.0, true).sample(meta_4x1(), 0).unwrap();
+        assert_eq!(
+            sample,
+            AnimationSample {
+                frame: 2,
+                finished: false
+            }
+        );
+    }
+
+    #[test]
+    fn sample_advances_by_integer_nanoseconds() {
+        let c = clip(&[0, 1, 2, 3], 10.0, true);
+        let m = meta_4x1();
+        assert_eq!(c.sample(m, 99_999_999).unwrap().frame, 0);
+        assert_eq!(c.sample(m, 100_000_000).unwrap().frame, 1);
+        assert_eq!(c.sample(m, 350_000_000).unwrap().frame, 3);
+    }
+
+    #[test]
+    fn looping_wraps() {
+        let c = clip(&[10, 11, 12], 10.0, true);
+        let m = SpriteMeta {
+            columns: 16,
+            rows: 1,
+            ..meta_4x1()
+        };
+        assert_eq!(
+            c.sample(m, 0).unwrap(),
+            AnimationSample {
+                frame: 10,
+                finished: false
+            }
+        );
+        assert_eq!(
+            c.sample(m, 300_000_000).unwrap(),
+            AnimationSample {
+                frame: 10,
+                finished: false
+            }
+        );
+        assert_eq!(
+            c.sample(m, 400_000_000).unwrap(),
+            AnimationSample {
+                frame: 11,
+                finished: false
+            }
+        );
+    }
+
+    #[test]
+    fn non_looping_clamps_and_finishes() {
+        let c = clip(&[5, 6, 7], 10.0, false);
+        let m = SpriteMeta {
+            columns: 8,
+            rows: 1,
+            ..meta_4x1()
+        };
+        assert_eq!(
+            c.sample(m, 0).unwrap(),
+            AnimationSample {
+                frame: 5,
+                finished: false
+            }
+        );
+        assert_eq!(
+            c.sample(m, 100_000_000).unwrap(),
+            AnimationSample {
+                frame: 6,
+                finished: false
+            }
+        );
+        assert_eq!(
+            c.sample(m, 200_000_000).unwrap(),
+            AnimationSample {
+                frame: 7,
+                finished: true
+            }
+        );
+        assert_eq!(
+            c.sample(m, 9_000_000_000).unwrap(),
+            AnimationSample {
+                frame: 7,
+                finished: true
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_clip_data() {
+        let m = meta_4x1();
+        assert!(clip(&[], 10.0, true).sample(m, 0).is_err());
+        assert!(clip(&[0], 0.0, true).sample(m, 0).is_err());
+        assert!(clip(&[0], -1.0, true).sample(m, 0).is_err());
+        assert!(clip(&[0], f32::NAN, true).sample(m, 0).is_err());
+        assert!(clip(&[4], 10.0, true).sample(m, 0).is_err()); // out of range for 4 cols
+    }
+
+    #[test]
+    fn deterministic_across_calls() {
+        let c = clip(&[0, 1, 2, 1], 12.0, true);
+        let m = meta_4x1();
+        let a: Vec<u32> = (0..20)
+            .map(|i| c.sample(m, i * 16_666_667).unwrap().frame)
+            .collect();
+        let b: Vec<u32> = (0..20)
+            .map(|i| c.sample(m, i * 16_666_667).unwrap().frame)
+            .collect();
+        assert_eq!(a, b);
     }
 }
 
