@@ -14,6 +14,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - ADR-132 (H59, cierre Fase 14): cierre documental de la Fase 14 (runtime de datos 2D sin GPU). Verificación reproducible sin GPU: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p lunar --all-features` y smoke C++ headless H58 compilado/ejecutado. Sin cambios de ABI C++ 0.2.0, esquema v2 ni dependencias.
 
 - ADR-133/ADR-134 (H60, sin GPU): read-model v2 aditivo en bridge C++ para consulta headless de colisionadores 2D/3D y mallas (`scene_entity_collider2d/3d`, `scene_entity_mesh`), más `scene_entity_exists` y `scene_entity_index_by_id` (sentinela `u32::MAX`). Sin cambios de ABI existente, esquema v2 ni dependencias.
+- ADR-135 (H61, sin GPU): `Scene::world_transform(id)` determinista en `lunar_scenes` (composición TRS local padre→hijo, rotación quaternion normalizada, defensivo ante padre ausente/ciclo) y `scene_entity_world_transform(index)` aditivo en bridge C++ (`WorldTransformCpp` POD) con tests; sin GPU/ventana/surface/device/render real, sin cambios de ABI 0.2.0 ni de esquema v2.
 
 - ADR-054: `InputState::edge_epoch()` y `clear_edges()` para distinguir flancos nuevos de pendientes, y callbacks aditivos `PlatformApp::on_cursor_left()` y `on_focus_lost()` sin cambios en la ABI `0.2.0`.
 - ADR-055: `AudioPlayer::prune_finished()` para retirar reproducciones terminadas; los ids públicos de la bridge se podan en cada frame.

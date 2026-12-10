@@ -1846,6 +1846,35 @@ impl Engine {
         ffi::MeshInfoCpp::default()
     }
 
+    /// Transform mundial de la entidad por índice (ADR-135).
+    fn scene_entity_world_transform(&self, index: u32) -> ffi::WorldTransformCpp {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+        else {
+            return ffi::WorldTransformCpp::default();
+        };
+        let Some(transform) = self
+            .scene()
+            .and_then(|scene| scene.world_transform(entity.id))
+        else {
+            return ffi::WorldTransformCpp::default();
+        };
+        ffi::WorldTransformCpp {
+            valid: true,
+            tx: transform.translation[0],
+            ty: transform.translation[1],
+            tz: transform.translation[2],
+            qx: transform.rotation[0],
+            qy: transform.rotation[1],
+            qz: transform.rotation[2],
+            qw: transform.rotation[3],
+            sx: transform.scale[0],
+            sy: transform.scale[1],
+            sz: transform.scale[2],
+        }
+    }
+
     fn load_sound(&mut self, asset: &str) -> u64 {
         let Some(path) = safe_asset_path(&self.assets_dir, asset) else {
             return 0;
@@ -2548,6 +2577,22 @@ mod ffi {
         primitive: u32,
     }
 
+    /// Transform mundial de una entidad (ADR-135).
+    #[derive(Debug, Default, Clone, Copy, PartialEq)]
+    struct WorldTransformCpp {
+        valid: bool,
+        tx: f32,
+        ty: f32,
+        tz: f32,
+        qx: f32,
+        qy: f32,
+        qz: f32,
+        qw: f32,
+        sx: f32,
+        sy: f32,
+        sz: f32,
+    }
+
     unsafe extern "C++" {
         include!("lunar_bridge/game.h");
 
@@ -2733,6 +2778,7 @@ mod ffi {
         fn scene_entity_collider2d(self: &Engine, index: u32) -> Collider2DInfoCpp;
         fn scene_entity_collider3d(self: &Engine, index: u32) -> Collider3DInfoCpp;
         fn scene_entity_mesh(self: &Engine, index: u32) -> MeshInfoCpp;
+        fn scene_entity_world_transform(self: &Engine, index: u32) -> WorldTransformCpp;
         fn scene_is_dirty(self: &Engine) -> bool;
         fn scene_can_undo(self: &Engine) -> bool;
         fn scene_can_redo(self: &Engine) -> bool;
@@ -3372,6 +3418,61 @@ mod tests {
         assert!(!engine.scene_entity_collider3d(0).valid);
 
         let missing = engine.scene_entity_collider2d(99);
+        assert!(!missing.valid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scene_v2_world_transform_query_is_deterministic() {
+        let (config, dir) = temp_scene_config();
+        let scene = lunar_scenes::Scene {
+            version: lunar_scenes::SCENE_VERSION,
+            name: Some("wt".to_owned()),
+            prefabs: Vec::new(),
+            entities: vec![
+                lunar_scenes::SceneEntity {
+                    id: 10,
+                    name: Some("root".to_owned()),
+                    parent: None,
+                    transform: lunar_scenes::Transform {
+                        translation: [0.0, 0.0, 0.0],
+                        rotation: [0.0, 0.0, 0.70710677, 0.70710677],
+                        scale: [2.0, 1.0, 1.0],
+                    },
+                    components: vec![],
+                },
+                lunar_scenes::SceneEntity {
+                    id: 11,
+                    name: Some("child".to_owned()),
+                    parent: Some(10),
+                    transform: lunar_scenes::Transform {
+                        translation: [1.0, 0.0, 0.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale: [1.0, 1.0, 1.0],
+                    },
+                    components: vec![],
+                },
+            ],
+        };
+        scene.save_to_path(dir.join("scene.json")).expect("save");
+        let mut engine = new_game_engine(config);
+        assert!(engine.load_scene("scene.json"));
+
+        let root = engine.scene_entity_world_transform(0);
+        assert!(root.valid);
+        assert!((root.qz - 0.70710677).abs() < 1e-4);
+        assert!((root.qw - 0.70710677).abs() < 1e-4);
+        assert!((root.sx - 2.0).abs() < 1e-6);
+
+        let child = engine.scene_entity_world_transform(1);
+        assert!(child.valid);
+        assert!((child.tx - 0.0).abs() < 1e-4);
+        assert!((child.ty - 2.0).abs() < 1e-4);
+        assert!((child.tz - 0.0).abs() < 1e-4);
+        assert!((child.qz - 0.70710677).abs() < 1e-4);
+        assert!((child.sx - 2.0).abs() < 1e-6);
+
+        let missing = engine.scene_entity_world_transform(99);
         assert!(!missing.valid);
         let _ = std::fs::remove_dir_all(&dir);
     }

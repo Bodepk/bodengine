@@ -101,6 +101,101 @@ impl Default for Transform {
     }
 }
 
+impl Transform {
+    /// Compone `child` local sobre `self` como transform mundial padre (ADR-135).
+    #[must_use]
+    fn compose_world(self, child: Self) -> Self {
+        let parent_rot = Quat::from_array(self.rotation);
+        let child_rot = Quat::from_array(child.rotation);
+        let world_rot = parent_rot.mul(child_rot).normalized();
+        let scaled_local = [
+            self.scale[0] * child.translation[0],
+            self.scale[1] * child.translation[1],
+            self.scale[2] * child.translation[2],
+        ];
+        let rotated = parent_rot.rotate_vec3(scaled_local);
+        Self {
+            translation: [
+                self.translation[0] + rotated[0],
+                self.translation[1] + rotated[1],
+                self.translation[2] + rotated[2],
+            ],
+            rotation: world_rot.to_array(),
+            scale: [
+                self.scale[0] * child.scale[0],
+                self.scale[1] * child.scale[1],
+                self.scale[2] * child.scale[2],
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Quat {
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+}
+
+impl Quat {
+    fn from_array(v: [f32; 4]) -> Self {
+        Self {
+            x: v[0],
+            y: v[1],
+            z: v[2],
+            w: v[3],
+        }
+    }
+
+    fn to_array(self) -> [f32; 4] {
+        [self.x, self.y, self.z, self.w]
+    }
+
+    fn mul(self, rhs: Self) -> Self {
+        Self {
+            w: self.w * rhs.w - self.x * rhs.x - self.y * rhs.y - self.z * rhs.z,
+            x: self.w * rhs.x + self.x * rhs.w + self.y * rhs.z - self.z * rhs.y,
+            y: self.w * rhs.y - self.x * rhs.z + self.y * rhs.w + self.z * rhs.x,
+            z: self.w * rhs.z + self.x * rhs.y - self.y * rhs.x + self.z * rhs.w,
+        }
+    }
+
+    fn conjugate(self) -> Self {
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+            w: self.w,
+        }
+    }
+
+    fn normalized(self) -> Self {
+        let len_sq = self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w;
+        if !len_sq.is_finite() || len_sq <= 0.0 {
+            return Self::from_array([0.0, 0.0, 0.0, 1.0]);
+        }
+        let inv = len_sq.sqrt().recip();
+        Self {
+            x: self.x * inv,
+            y: self.y * inv,
+            z: self.z * inv,
+            w: self.w * inv,
+        }
+    }
+
+    fn rotate_vec3(self, v: [f32; 3]) -> [f32; 3] {
+        let qv = Self {
+            x: v[0],
+            y: v[1],
+            z: v[2],
+            w: 0.0,
+        };
+        let r = self.mul(qv).mul(self.conjugate());
+        [r.x, r.y, r.z]
+    }
+}
+
 /// Forma de un colisionador 2D, en datos POD sin tipos de Rapier.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -759,6 +854,35 @@ impl Scene {
                 .collect(),
         )
     }
+
+    /// Calcula la transform mundial componiendo la jerarquía padre→hijo (ADR-135).
+    ///
+    /// Devuelve `None` si el id no existe, si falta un padre o si se detecta un ciclo.
+    #[must_use]
+    pub fn world_transform(&self, id: u64) -> Option<Transform> {
+        let mut chain: Vec<u64> = Vec::new();
+        let mut cursor = Some(id);
+        let mut guard = 0usize;
+        while let Some(current) = cursor {
+            if chain.contains(&current) {
+                return None;
+            }
+            let entity = self.entities.iter().find(|entity| entity.id == current)?;
+            chain.push(current);
+            cursor = entity.parent;
+            guard += 1;
+            if guard > self.entities.len() {
+                return None;
+            }
+        }
+        chain.reverse();
+        let mut world = Transform::default();
+        for entity_id in chain {
+            let entity = self.entities.iter().find(|entity| entity.id == entity_id)?;
+            world = world.compose_world(entity.transform);
+        }
+        Some(world)
+    }
 }
 
 /// Contador para nombres temporales únicos dentro de un mismo proceso (ADR-057).
@@ -1342,5 +1466,152 @@ mod tests {
             scene.validate(),
             Err(SceneError::InvalidSpriteMeta(_))
         ));
+    }
+
+    #[test]
+    fn world_transform_root_is_local() {
+        let scene = Scene {
+            version: 2,
+            name: Some("root".into()),
+            prefabs: vec![],
+            entities: vec![SceneEntity {
+                id: 1,
+                name: Some("root".into()),
+                parent: None,
+                transform: Transform {
+                    translation: [1.0, 2.0, 3.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 2.0, 3.0],
+                },
+                components: vec![],
+            }],
+        };
+        let world = scene.world_transform(1).expect("world");
+        assert_eq!(world, scene.entities[0].transform);
+    }
+
+    #[test]
+    fn world_transform_composes_parent_child_grandchild() {
+        let scene = Scene {
+            version: 2,
+            name: Some("chain".into()),
+            prefabs: vec![],
+            entities: vec![
+                SceneEntity {
+                    id: 1,
+                    name: Some("root".into()),
+                    parent: None,
+                    transform: Transform {
+                        translation: [10.0, 0.0, 0.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale: [2.0, 2.0, 2.0],
+                    },
+                    components: vec![],
+                },
+                SceneEntity {
+                    id: 2,
+                    name: Some("child".into()),
+                    parent: Some(1),
+                    transform: Transform {
+                        translation: [1.0, 2.0, 0.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale: [3.0, 1.0, 1.0],
+                    },
+                    components: vec![],
+                },
+                SceneEntity {
+                    id: 3,
+                    name: Some("grandchild".into()),
+                    parent: Some(2),
+                    transform: Transform {
+                        translation: [1.0, 0.0, 0.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale: [1.0, 1.0, 1.0],
+                    },
+                    components: vec![],
+                },
+            ],
+        };
+        let child = scene.world_transform(2).expect("child");
+        assert_eq!(child.translation, [12.0, 4.0, 0.0]);
+        assert_eq!(child.scale, [6.0, 2.0, 2.0]);
+        let grand = scene.world_transform(3).expect("grand");
+        assert_eq!(grand.translation, [18.0, 4.0, 0.0]);
+        assert_eq!(grand.scale, [6.0, 2.0, 2.0]);
+    }
+
+    #[test]
+    fn world_transform_applies_parent_rotation_and_scale_to_child_translation() {
+        let qz90 = [0.0, 0.0, 0.70710677_f32, 0.70710677_f32];
+        let scene = Scene {
+            version: 2,
+            name: Some("rot".into()),
+            prefabs: vec![],
+            entities: vec![
+                SceneEntity {
+                    id: 10,
+                    name: Some("root".into()),
+                    parent: None,
+                    transform: Transform {
+                        translation: [0.0, 0.0, 0.0],
+                        rotation: qz90,
+                        scale: [2.0, 1.0, 1.0],
+                    },
+                    components: vec![],
+                },
+                SceneEntity {
+                    id: 11,
+                    name: Some("child".into()),
+                    parent: Some(10),
+                    transform: Transform {
+                        translation: [1.0, 0.0, 0.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale: [1.0, 1.0, 1.0],
+                    },
+                    components: vec![],
+                },
+            ],
+        };
+        let world = scene.world_transform(11).expect("world");
+        assert!((world.translation[0] - 0.0).abs() < 1e-4);
+        assert!((world.translation[1] - 2.0).abs() < 1e-4);
+        assert!((world.translation[2] - 0.0).abs() < 1e-4);
+        for (a, b) in world.rotation.iter().zip(qz90.iter()) {
+            assert!((*a - *b).abs() < 1e-4);
+        }
+        assert_eq!(world.scale, [2.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn world_transform_missing_parent_or_id_returns_none() {
+        let mut scene = Scene {
+            version: 2,
+            name: Some("broken".into()),
+            prefabs: vec![],
+            entities: vec![SceneEntity {
+                id: 1,
+                name: Some("orphan".into()),
+                parent: Some(99),
+                transform: Transform::default(),
+                components: vec![],
+            }],
+        };
+        assert!(scene.world_transform(1).is_none());
+        assert!(scene.world_transform(42).is_none());
+        scene.entities.push(SceneEntity {
+            id: 2,
+            name: Some("a".into()),
+            parent: Some(3),
+            transform: Transform::default(),
+            components: vec![],
+        });
+        scene.entities.push(SceneEntity {
+            id: 3,
+            name: Some("b".into()),
+            parent: Some(2),
+            transform: Transform::default(),
+            components: vec![],
+        });
+        assert!(scene.world_transform(2).is_none());
     }
 }
