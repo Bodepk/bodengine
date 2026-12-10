@@ -1725,6 +1725,127 @@ impl Engine {
         String::new()
     }
 
+    /// `true` si el índice existe en la escena cargada (ADR-134).
+    fn scene_entity_exists(&self, index: u32) -> bool {
+        self.scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+            .is_some()
+    }
+
+    /// Índice de la entidad por id, o `u32::MAX` si no existe (ADR-134).
+    fn scene_entity_index_by_id(&self, id: u64) -> u32 {
+        let Some(scene) = self.scene() else {
+            return u32::MAX;
+        };
+        scene
+            .entities
+            .iter()
+            .position(|entity| entity.id == id)
+            .map(|index| index as u32)
+            .unwrap_or(u32::MAX)
+    }
+
+    fn scene_entity_collider2d(&self, index: u32) -> ffi::Collider2DInfoCpp {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+        else {
+            return ffi::Collider2DInfoCpp::default();
+        };
+        for component in &entity.components {
+            if let Component::Collider2D { shape, body } = component {
+                let body_kind = match body {
+                    BodyType::Dynamic => 1,
+                    BodyType::Fixed => 2,
+                    BodyType::Sensor => 3,
+                };
+                let mut info = ffi::Collider2DInfoCpp {
+                    valid: true,
+                    body_kind,
+                    ..Default::default()
+                };
+                match shape {
+                    SceneShape2D::Ball { radius } => {
+                        info.shape_kind = 1;
+                        info.radius = *radius;
+                    }
+                    SceneShape2D::Cuboid { half_extents } => {
+                        info.shape_kind = 2;
+                        info.half_x = half_extents[0];
+                        info.half_y = half_extents[1];
+                    }
+                }
+                return info;
+            }
+        }
+        ffi::Collider2DInfoCpp::default()
+    }
+
+    fn scene_entity_collider3d(&self, index: u32) -> ffi::Collider3DInfoCpp {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+        else {
+            return ffi::Collider3DInfoCpp::default();
+        };
+        for component in &entity.components {
+            if let Component::Collider3D { shape, body } = component {
+                let body_kind = match body {
+                    BodyType::Dynamic => 1,
+                    BodyType::Fixed => 2,
+                    BodyType::Sensor => 3,
+                };
+                let mut info = ffi::Collider3DInfoCpp {
+                    valid: true,
+                    body_kind,
+                    ..Default::default()
+                };
+                match shape {
+                    lunar_scenes::Shape3D::Ball { radius } => {
+                        info.shape_kind = 1;
+                        info.radius = *radius;
+                    }
+                    lunar_scenes::Shape3D::Cuboid { half_extents } => {
+                        info.shape_kind = 2;
+                        info.half_x = half_extents[0];
+                        info.half_y = half_extents[1];
+                        info.half_z = half_extents[2];
+                    }
+                    lunar_scenes::Shape3D::Capsule {
+                        half_height,
+                        radius,
+                    } => {
+                        info.shape_kind = 3;
+                        info.half_height = *half_height;
+                        info.radius = *radius;
+                    }
+                }
+                return info;
+            }
+        }
+        ffi::Collider3DInfoCpp::default()
+    }
+
+    fn scene_entity_mesh(&self, index: u32) -> ffi::MeshInfoCpp {
+        let Some(entity) = self
+            .scene()
+            .and_then(|scene| scene.entities.get(index as usize))
+        else {
+            return ffi::MeshInfoCpp::default();
+        };
+        for component in &entity.components {
+            if let Component::Mesh { asset, primitive } = component {
+                return ffi::MeshInfoCpp {
+                    valid: true,
+                    asset: asset.clone(),
+                    has_primitive: primitive.is_some(),
+                    primitive: primitive.unwrap_or(0),
+                };
+            }
+        }
+        ffi::MeshInfoCpp::default()
+    }
+
     fn load_sound(&mut self, asset: &str) -> u64 {
         let Some(path) = safe_asset_path(&self.assets_dir, asset) else {
             return 0;
@@ -2392,6 +2513,41 @@ mod ffi {
         autoplay: bool,
     }
 
+    /// Info de colisionador 2D (ADR-134). shape_kind: 0=none,1=ball,2=cuboid.
+    /// body_kind: 0=none,1=dynamic,2=fixed,3=sensor.
+    #[derive(Debug, Default, Clone, Copy, PartialEq)]
+    struct Collider2DInfoCpp {
+        valid: bool,
+        body_kind: u8,
+        shape_kind: u8,
+        radius: f32,
+        half_x: f32,
+        half_y: f32,
+    }
+
+    /// Info de colisionador 3D (ADR-134). shape_kind: 0=none,1=ball,2=cuboid,3=capsule.
+    /// body_kind: 0=none,1=dynamic,2=fixed,3=sensor.
+    #[derive(Debug, Default, Clone, Copy, PartialEq)]
+    struct Collider3DInfoCpp {
+        valid: bool,
+        body_kind: u8,
+        shape_kind: u8,
+        radius: f32,
+        half_height: f32,
+        half_x: f32,
+        half_y: f32,
+        half_z: f32,
+    }
+
+    /// Info de malla (ADR-134).
+    #[derive(Debug, Default, Clone, PartialEq)]
+    struct MeshInfoCpp {
+        valid: bool,
+        asset: String,
+        has_primitive: bool,
+        primitive: u32,
+    }
+
     unsafe extern "C++" {
         include!("lunar_bridge/game.h");
 
@@ -2572,6 +2728,11 @@ mod ffi {
         ) -> AnimationClipInfoCpp;
         fn scene_entity_audio(self: &Engine, index: u32) -> AudioInfoCpp;
         fn scene_entity_prefab_ref(self: &Engine, index: u32) -> String;
+        fn scene_entity_exists(self: &Engine, index: u32) -> bool;
+        fn scene_entity_index_by_id(self: &Engine, id: u64) -> u32;
+        fn scene_entity_collider2d(self: &Engine, index: u32) -> Collider2DInfoCpp;
+        fn scene_entity_collider3d(self: &Engine, index: u32) -> Collider3DInfoCpp;
+        fn scene_entity_mesh(self: &Engine, index: u32) -> MeshInfoCpp;
         fn scene_is_dirty(self: &Engine) -> bool;
         fn scene_can_undo(self: &Engine) -> bool;
         fn scene_can_redo(self: &Engine) -> bool;
@@ -3133,6 +3294,86 @@ mod tests {
 
         assert_eq!(engine.scene_entity_prefab_ref(0), "hero");
         assert_eq!(engine.scene_entity_info(1).id, 0); // default
+    }
+
+    #[test]
+    fn scene_v2_read_model_exposes_colliders_mesh_and_lookup() {
+        let (config, dir) = temp_scene_config();
+        let scene = lunar_scenes::Scene {
+            version: lunar_scenes::SCENE_VERSION,
+            name: Some("shapes".to_owned()),
+            prefabs: Vec::new(),
+            entities: vec![
+                lunar_scenes::SceneEntity {
+                    id: 10,
+                    name: Some("box".to_owned()),
+                    parent: None,
+                    transform: lunar_scenes::Transform::default(),
+                    components: vec![
+                        lunar_scenes::Component::Collider2D {
+                            shape: lunar_scenes::Shape2D::Cuboid {
+                                half_extents: [1.0, 2.0],
+                            },
+                            body: lunar_scenes::BodyType::Fixed,
+                        },
+                        lunar_scenes::Component::Mesh {
+                            asset: "models/cube.glb".to_owned(),
+                            primitive: Some(3),
+                        },
+                    ],
+                },
+                lunar_scenes::SceneEntity {
+                    id: 20,
+                    name: Some("ball3d".to_owned()),
+                    parent: None,
+                    transform: lunar_scenes::Transform::default(),
+                    components: vec![lunar_scenes::Component::Collider3D {
+                        shape: lunar_scenes::Shape3D::Capsule {
+                            half_height: 0.5,
+                            radius: 0.25,
+                        },
+                        body: lunar_scenes::BodyType::Dynamic,
+                    }],
+                },
+            ],
+        };
+        scene.save_to_path(dir.join("scene.json")).expect("save");
+        let mut engine = new_game_engine(config);
+        assert!(engine.load_scene("scene.json"));
+
+        assert!(engine.scene_entity_exists(0));
+        assert!(engine.scene_entity_exists(1));
+        assert!(!engine.scene_entity_exists(2));
+        assert_eq!(engine.scene_entity_index_by_id(10), 0);
+        assert_eq!(engine.scene_entity_index_by_id(20), 1);
+        assert_eq!(engine.scene_entity_index_by_id(999), u32::MAX);
+
+        let c2 = engine.scene_entity_collider2d(0);
+        assert!(c2.valid);
+        assert_eq!(c2.body_kind, 2); // fixed
+        assert_eq!(c2.shape_kind, 2); // cuboid
+        assert_eq!(c2.half_x, 1.0);
+        assert_eq!(c2.half_y, 2.0);
+        assert!(!engine.scene_entity_collider2d(1).valid);
+
+        let m = engine.scene_entity_mesh(0);
+        assert!(m.valid);
+        assert_eq!(m.asset, "models/cube.glb");
+        assert!(m.has_primitive);
+        assert_eq!(m.primitive, 3);
+        assert!(!engine.scene_entity_mesh(1).valid);
+
+        let c3 = engine.scene_entity_collider3d(1);
+        assert!(c3.valid);
+        assert_eq!(c3.body_kind, 1); // dynamic
+        assert_eq!(c3.shape_kind, 3); // capsule
+        assert_eq!(c3.half_height, 0.5);
+        assert_eq!(c3.radius, 0.25);
+        assert!(!engine.scene_entity_collider3d(0).valid);
+
+        let missing = engine.scene_entity_collider2d(99);
+        assert!(!missing.valid);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
