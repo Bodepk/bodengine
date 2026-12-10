@@ -148,6 +148,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [129](ADR-129-instanciacion-prefabs-bridge.md) | Instanciación de prefabs en runtime/bridge (H56) | Aceptada |
 | [130](ADR-130-read-model-escena-v2-cpp.md) | Read-model de escena v2 desde C++ (H57) | Aceptada |
 | [131](ADR-131-smoke-cpp-headless-escena-v2.md) | Smoke C++ headless de escena v2 (prefab + animación) (H58) | Aceptada |
+| [132](ADR-132-cierre-fase-14.md) | Cierre de la Fase 14 runtime de datos 2D sin GPU (H59) | Aceptada |
 
 ## Consecuencias
 

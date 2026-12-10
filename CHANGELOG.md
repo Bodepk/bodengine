@@ -11,6 +11,7 @@ Todas las decisiones de compatibilidad están en [`docs/adr`](docs/adr/ADR-000-i
 - ADR-130 (H57, sin GPU): read-model aditivo de escena v2 en la bridge C++ (`scene_name`, prefabs, `EntityInfoV2`, sprite/clip/audio/prefab ref) para consultar datos en runtime/headless sin exponer tipos internos.
 
 - ADR-131 (H58, sin GPU): smoke C++ headless (`examples/cpp_smoke`) que carga una escena v2, instancia un prefab y verifica muestreo determinista de animación por ticks/ns usando la bridge C++; incluye fixture `examples/cpp_smoke/assets/smoke_v2.scene.json`.
+- ADR-132 (H59, cierre Fase 14): cierre documental de la Fase 14 (runtime de datos 2D sin GPU). Verificación reproducible sin GPU: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p lunar --all-features` y smoke C++ headless H58 compilado/ejecutado. Sin cambios de ABI C++ 0.2.0, esquema v2 ni dependencias.
 
 - ADR-054: `InputState::edge_epoch()` y `clear_edges()` para distinguir flancos nuevos de pendientes, y callbacks aditivos `PlatformApp::on_cursor_left()` y `on_focus_lost()` sin cambios en la ABI `0.2.0`.
 - ADR-055: `AudioPlayer::prune_finished()` para retirar reproducciones terminadas; los ids públicos de la bridge se podan en cada frame.
