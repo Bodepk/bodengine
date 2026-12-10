@@ -115,8 +115,94 @@ int main() {
         return 1;
     }
 
+    // H58 (ADR-131): smoke headless de escena v2 (prefab + animación), sin GPU.
+#ifdef LUNAR_SMOKE_ASSETS_DIR
+    const std::string assets_dir = LUNAR_SMOKE_ASSETS_DIR;
+#else
+    const std::string assets_dir = "examples/cpp_smoke/assets";
+#endif
+    auto scene_engine = new_game_engine(
+        GameConfig{"Lunar H58 smoke", 320, 240, rust::String(assets_dir)});
+    if (!scene_engine->load_scene("smoke_v2.scene.json")) {
+        std::cerr << "no se pudo cargar smoke_v2.scene.json\n";
+        return 1;
+    }
+    if (std::string(scene_engine->scene_name()) != "Smoke V2" ||
+        scene_engine->scene_prefab_count() != 1 ||
+        std::string(scene_engine->scene_prefab_name(0)) != "hero" ||
+        scene_engine->entity_count() != 1) {
+        std::cerr << "el read-model base de la escena v2 falló\n";
+        return 1;
+    }
+    const EntityInfoV2 spawn = scene_engine->scene_entity_info(0);
+    if (spawn.id != 10 || std::string(spawn.name) != "SpawnPoint" || spawn.component_count != 0) {
+        std::cerr << "EntityInfoV2 base no coincide\n";
+        return 1;
+    }
+    if (scene_engine->scene_instantiate_prefab("missing", 100) != 0) {
+        std::cerr << "instanciar un prefab inexistente debía fallar\n";
+        return 1;
+    }
+    const std::uint32_t created = scene_engine->scene_instantiate_prefab("hero", 100);
+    if (created != 1 || scene_engine->entity_count() != 2) {
+        std::cerr << "la instanciación de prefab no produjo el conteo esperado\n";
+        return 1;
+    }
+    const EntityInfoV2 hero = scene_engine->scene_entity_info(1);
+    if (hero.id != 100 || std::string(hero.name) != "HeroBody" ||
+        hero.component_count != 1 || !hero.has_sprite) {
+        std::cerr << "la entidad instanciada no coincide con el read-model v2\n";
+        return 1;
+    }
+    if (hero.tx != 2.0f || hero.ty != 3.0f || hero.sx != 1.0f || hero.sy != 1.0f) {
+        std::cerr << "la transform instanciada no coincide\n";
+        return 1;
+    }
+    const SpriteInfoCpp sprite = scene_engine->scene_entity_sprite(1);
+    if (!sprite.valid || std::string(sprite.asset) != "sprites/hero.png" ||
+        sprite.frame_width != 16 || sprite.frame_height != 16 || sprite.columns != 4 ||
+        sprite.rows != 1 || sprite.animation_count != 2) {
+        std::cerr << "el read-model de sprite no coincide\n";
+        return 1;
+    }
+    const AnimationClipInfoCpp run = scene_engine->scene_entity_sprite_clip(1, 0);
+    const AnimationClipInfoCpp hit_clip = scene_engine->scene_entity_sprite_clip(1, 1);
+    if (!run.valid || std::string(run.name) != "run" || run.frame_count != 4 || !run.looping ||
+        !hit_clip.valid || std::string(hit_clip.name) != "hit" || hit_clip.frame_count != 2 || hit_clip.looping) {
+        std::cerr << "el read-model de clips no coincide\n";
+        return 1;
+    }
+
+    const std::uint64_t step_ns = 100000000; // 10 fps => 100ms por frame
+    const AnimationSampleCpp a0 = scene_engine->scene_sprite_animation_sample(100, "run", 0);
+    const AnimationSampleCpp a1 = scene_engine->scene_sprite_animation_sample(100, "run", step_ns);
+    const AnimationSampleCpp a2 = scene_engine->scene_sprite_animation_sample(100, "run", 4 * step_ns);
+    const AnimationSampleCpp a0b = scene_engine->scene_sprite_animation_sample(100, "run", 0);
+    if (!a0.valid || !a1.valid || !a2.valid || !a0b.valid ||
+        a0.frame != 0 || a1.frame != 1 || a2.frame != 0 || a0b.frame != a0.frame ||
+        a0.finished || a2.finished) {
+        std::cerr << "la animación run no es determinista/esperada\n";
+        return 1;
+    }
+    const AnimationSampleCpp hit0 = scene_engine->scene_sprite_animation_sample(100, "hit", 0);
+    const AnimationSampleCpp hit_end = scene_engine->scene_sprite_animation_sample(100, "hit", step_ns);
+    const AnimationSampleCpp hit_past = scene_engine->scene_sprite_animation_sample(100, "hit", 10 * step_ns);
+    if (!hit0.valid || !hit_end.valid || !hit_past.valid ||
+        hit0.frame != 2 || hit_end.frame != 3 || hit_past.frame != 3 ||
+        hit0.finished || !hit_end.finished || !hit_past.finished) {
+        std::cerr << "la animación hit no se comportó como no-loop\n";
+        return 1;
+    }
+    const AnimationSampleCpp missing = scene_engine->scene_sprite_animation_sample(999, "run", 0);
+    const AnimationSampleCpp bad_clip = scene_engine->scene_sprite_animation_sample(100, "missing", 0);
+    if (missing.valid || bad_clip.valid) {
+        std::cerr << "muestras inválidas debían devolver valid=false\n";
+        return 1;
+    }
+
     std::cout << "C++ smoke: " << std::string(engine->title()) << ' '
               << engine->width() << "x" << engine->height() << " | frames "
-              << stats.frame_count << " | ticks " << stats.tick_count << '\n';
+              << stats.frame_count << " | ticks " << stats.tick_count
+              << " | v2 entities " << scene_engine->entity_count() << '\n';
     return 0;
 }

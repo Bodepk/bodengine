@@ -51,12 +51,15 @@ add_custom_target(lunar_bridge_rust ALL
   VERBATIM
 )
 
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets" LUNAR_SMOKE_ASSETS_PATH)
+
 add_executable(cpp_smoke src/main.cpp)
 add_dependencies(cpp_smoke lunar_bridge_rust)
 target_include_directories(cpp_smoke PRIVATE
   "${LUNAR_BRIDGE_INCLUDE}"
   "${LUNAR_ROOT}/crates/lunar_bridge/include"
 )
+target_compile_definitions(cpp_smoke PRIVATE LUNAR_SMOKE_ASSETS_DIR="${LUNAR_SMOKE_ASSETS_PATH}")
 target_link_libraries(cpp_smoke PRIVATE "${LUNAR_BRIDGE_STATIC}")
 
 if(MSVC)

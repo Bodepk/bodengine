@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "name": "Smoke V2",
+  "prefabs": [
+    {
+      "name": "hero",
+      "entities": [
+        {
+          "id": 1,
+          "name": "HeroBody",
+          "transform": {
+            "translation": [2.0, 3.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0]
+          },
+          "components": [
+            {
+              "kind": "sprite",
+              "asset": "sprites/hero.png",
+              "meta": {
+                "frame_width": 16,
+                "frame_height": 16,
+                "columns": 4,
+                "rows": 1,
+                "fps": 10.0,
+                "looping": true
+              },
+              "animations": [
+                {
+                  "name": "run",
+                  "frames": [0, 1, 2, 3],
+                  "fps": 10.0,
+                  "looping": true
+                },
+                {
+                  "name": "hit",
+                  "frames": [2, 3],
+                  "fps": 10.0,
+                  "looping": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "entities": [
+    { "id": 10, "name": "SpawnPoint", "components": [] }
+  ]
+}
