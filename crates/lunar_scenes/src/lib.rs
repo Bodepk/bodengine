@@ -250,6 +250,7 @@ pub enum Component {
         shape: Shape2D,
         body: BodyType,
     },
+    #[serde(alias = "collider3d")]
     Collider3D {
         shape: Shape3D,
         body: BodyType,

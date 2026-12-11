@@ -152,6 +152,7 @@ Los ADR no se editan para borrar el historial de una decisión: si cambia el cri
 | [133](ADR-133-fase-15-paridad-consulta-escena-v2-sin-gpu.md) | Fase 15: paridad de consulta de escena v2 sin GPU | Aceptada |
 | [134](ADR-134-read-model-v2-colliders-mesh-lookup.md) | Read-model v2 aditivo para colisionadores, malla y lookup por id (H60) | Aceptada |
 | [135](ADR-135-world-transform-escena-v2-cpu.md) | Transform mundial determinista de escena v2 en CPU (H61) | Aceptada |
+| [136](ADR-136-smoke-cpp-headless-consulta-v2-world-transform.md) | Smoke C++ headless de consulta v2/world transform y cierre Fase 15 (H62) | Aceptada |
 
 ## Consecuencias
 

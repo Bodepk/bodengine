@@ -46,6 +46,36 @@
     }
   ],
   "entities": [
-    { "id": 10, "name": "SpawnPoint", "components": [] }
+    { "id": 10, "name": "SpawnPoint", "components": [] },
+    {
+      "id": 20,
+      "name": "Root2D",
+      "transform": { "translation": [10.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [2.0, 2.0, 2.0] },
+      "components": [
+        {
+          "kind": "collider2d",
+          "shape": { "kind": "cuboid", "half_extents": [1.5, 2.0] },
+          "body": "dynamic"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Child3D",
+      "parent": 20,
+      "transform": { "translation": [1.0, 2.0, 0.0], "rotation": [0.0, 0.0, 0.70710677, 0.70710677], "scale": [1.0, 1.0, 1.0] },
+      "components": [
+        {
+          "kind": "collider3d",
+          "shape": { "kind": "ball", "radius": 0.75 },
+          "body": "fixed"
+        },
+        {
+          "kind": "mesh",
+          "asset": "models/rock.glb",
+          "primitive": 2
+        }
+      ]
+    }
   ]
 }
