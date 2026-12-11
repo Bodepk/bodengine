@@ -16,6 +16,8 @@ pub use lunar_audio as audio;
 pub use lunar_bridge as bridge;
 #[cfg(feature = "editor")]
 pub use lunar_editor as editor;
+#[cfg(feature = "editor_ui")]
+pub use lunar_editor_ui as editor_ui;
 #[cfg(feature = "dim2")]
 pub use lunar_physics2d as physics2d;
 #[cfg(feature = "dim3")]
